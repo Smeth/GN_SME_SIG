@@ -58,7 +58,8 @@ def test_stage_note_is_written_on_insert_and_update(monkeypatch, target):
 def test_stage_note_is_read_without_changing_write_token(monkeypatch):
     from sme_gend.repositories import temporal_reads
     cur = Mock()
-    cur.fetchall.return_value = [('42', 'Formation', 'École', None, date(2026,11,1), None, 'NOTE/42', 'SESSION TEST', 12, 2, 'rev')]
+    # Colonnes : clé, nature, lieu, observation, début, fin, réf, session, periode_access, id, période, révision.
+    cur.fetchall.return_value = [('42', 'Formation', 'École', None, date(2026,11,1), None, 'NOTE/42', 'SESSION TEST', None, 12, 2, 'rev')]
     from pathlib import Path
     from sme_gend.config.settings import Settings
     cur.fetchone.return_value = (0,)

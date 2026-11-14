@@ -45,7 +45,8 @@ class MonthFillDialog(QDialog):
             self._options[key] = box
         dates_hint = QLabel('Une fin inconnue est signalée dans l’aperçu. Les activités dont les dates '
                             'se limitent au mois source ne sont pas prolongées automatiquement. '
-                            'Une position sans activité reprise sera marquée « À vérifier ».')
+                            'Les positions sont toujours conservées ; un agent en activité sans fiche '
+                            'reprise est signalé dans l’aperçu, à vérifier dans le mois cible.')
         dates_hint.setWordWrap(True)
         choices.addWidget(dates_hint)
         root.addWidget(group)

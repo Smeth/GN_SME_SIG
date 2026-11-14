@@ -677,7 +677,8 @@ class SmeWorkflowPanel(QFrame):
             "<b>Export inverse</b> — reconstruit un fichier Access complet depuis MySQL "
             "pour alimenter temporairement l'ancien SME Access.<br><br>"
             "Contenu : ListeGenerale (effectif du mois choisi), référentiels, TabSme, "
-            "missions, malades, désertions, stages, gains/pertes, congés (si TabConge existe).<br>"
+            "missions, malades, désertions, stages, gains/pertes, congés (TabCongeAdmin), "
+            "punis (TabPunition), mises en route (TabMiseRoute), détachés (TabDetachement).<br>"
             "<b>MySQL reste la source de vérité</b> — n'éditez pas le .mdb exporté en parallèle."
         )
         info.setWordWrap(True)

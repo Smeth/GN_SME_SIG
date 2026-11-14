@@ -36,7 +36,7 @@ _COLUMNS = (
     ("adresse_residence",   "Adresse résid."),  # 13
     ("date_grade",          "Date de grade"),   # 14
     ("date_service",        "Date de service"), # 15
-    ("ndecision",           "N° décision"),     # 16
+    ("ndecision",           "N° décision d'engagement"),     # 16
     ("diplome",             "Diplôme"),         # 17
     ("date_obtention",      "Date diplôme"),    # 18
     ("obs",                 "Observations"),    # 19

@@ -1,4 +1,4 @@
-"""Congés — suivi positions CongéAdmin / CongéExp et alertes durée > 30 jours."""
+"""Congés — suivi CongéAdmin, durées longues et fins dépassées."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
-    QTabBar,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -35,22 +34,20 @@ from sme_gend.models.agent_evenement import AgentCongeRow
 from sme_gend.models.liste_generale import ListeGeneraleRow
 from sme_gend.repositories.liste_generale_repository import ListeGeneraleRepository
 from sme_gend.repositories.numerique_satellite_repository import NumeriqueSatelliteRepository
-from sme_gend.services.conge_duration_alerts import (
-    CONGE_ALERT_MIN_DAYS,
+from sme_gend.services.conge_movement_rows import (
     CongeMovementRow,
     build_conge_history_rows,
     build_conge_movement_rows,
-    reference_date_for_conge_alert,
+    reference_date_for_conges,
 )
 
 _HISTORIQUE_TOOLTIP = (
     "Affiche aussi les fiches congé enregistrées alors que le padmin "
-    "n'est plus « CongéAdmin » ou « CongéExp »."
+    "n'est plus « CongéAdmin »."
 )
 from sme_gend.services.agent_conge_service import (
     CONGE_TYPE_ADMIN,
-    CONGE_TYPE_AUTRE,
-    CONGE_TYPE_EXPECTATIVE,
+    CONGE_TYPES_SAISIE,
     CONGE_TYPE_LABELS,
     quota_days_between,
 )
@@ -72,12 +69,6 @@ _MOIS_FR = (
 
 
 class CongesView(QWidget):
-    _pending_alerts_tab = False
-
-    @classmethod
-    def request_alerts_tab(cls) -> None:
-        cls._pending_alerts_tab = True
-
     def __init__(self, settings: Settings, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._settings = settings
@@ -93,7 +84,6 @@ class CongesView(QWidget):
         self._display_rows: list[CongeMovementRow] = []
         self._grade_sort: GradeSortHelper | None = None
         self._can_edit = True
-        self._alerts_only = False
         self._checked: set[str] = set()
 
         root = QVBoxLayout(self)
@@ -133,11 +123,9 @@ class CongesView(QWidget):
         period_row.addWidget(self._lbl_mois_actif_ref)
         period_row.addSpacing(12)
         self._chip_conges = QLabel()
-        self._chip_alerts = QLabel()
-        for chip in (self._chip_conges, self._chip_alerts):
-            chip.setObjectName("gainPerteStatChip")
-            chip.setTextFormat(Qt.TextFormat.RichText)
-            period_row.addWidget(chip)
+        self._chip_conges.setObjectName("gainPerteStatChip")
+        self._chip_conges.setTextFormat(Qt.TextFormat.RichText)
+        period_row.addWidget(self._chip_conges)
         period_row.addStretch()
         self._count_lbl = QLabel()
         self._count_lbl.setObjectName("gainPerteCount")
@@ -145,12 +133,6 @@ class CongesView(QWidget):
         top_lay.addLayout(period_row)
         root.addWidget(top_bar)
 
-        self._mode_tabs = QTabBar()
-        self._mode_tabs.setDocumentMode(True)
-        self._mode_tabs.addTab("Congés")
-        self._mode_tabs.addTab(f"Alertes (> {CONGE_ALERT_MIN_DAYS} j.)")
-        self._mode_tabs.currentChanged.connect(self._on_tab_changed)
-        root.addWidget(self._mode_tabs)
         root.addWidget(self._build_tab(), stretch=1)
 
     def _build_tab(self) -> QWidget:
@@ -166,6 +148,10 @@ class CongesView(QWidget):
         self._search.setPlaceholderText("Nom, grade, type, dates…")
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._apply_filters)
+        self._filter_structure = QComboBox()
+        self._filter_structure.setMinimumWidth(180)
+        self._filter_structure.addItem("Toutes les structures", None)
+        self._filter_structure.currentIndexChanged.connect(self._apply_filters)
         self._chk_history = QCheckBox("Historique")
         self._chk_history.setToolTip(_HISTORIQUE_TOOLTIP)
         self._chk_history.toggled.connect(lambda _v: self._apply_filters())
@@ -183,6 +169,7 @@ class CongesView(QWidget):
         self._btn_export.clicked.connect(self._on_export)
         ab.addWidget(QLabel("Rechercher"))
         ab.addWidget(self._search, stretch=1)
+        ab.addWidget(self._filter_structure)
         ab.addWidget(self._chk_history)
         ab.addWidget(self._lbl_checked)
         ab.addWidget(self._btn_select_all)
@@ -202,12 +189,12 @@ class CongesView(QWidget):
                 "Nom",
                 "Grade",
                 "Structure",
-                "Type",
                 "Date début",
                 "Date fin",
                 "Jours",
                 "Durée (j)",
                 "Padmin",
+                "Lieu",
             ]
         )
         hh = self._tbl.horizontalHeader()
@@ -215,7 +202,7 @@ class CongesView(QWidget):
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self._tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._tbl.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._tbl.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._tbl.setAlternatingRowColors(True)
         self._tbl.verticalHeader().setVisible(False)
         self._tbl.setSortingEnabled(True)
@@ -239,22 +226,25 @@ class CongesView(QWidget):
         self._lbl_structure.setWordWrap(True)
         fl.addRow("Grade :", self._lbl_grade)
         fl.addRow("Structure :", self._lbl_structure)
-        self._f_type = QComboBox()
-        for code in (CONGE_TYPE_ADMIN, CONGE_TYPE_EXPECTATIVE, CONGE_TYPE_AUTRE):
-            self._f_type.addItem(CONGE_TYPE_LABELS[code], code)
-        self._f_debut = FrenchDateEdit(optional=False)
-        self._f_fin = FrenchDateEdit(optional=False)
+        # Plus de champ « Type » : CongéAdmin = Congé, un seul type (administratif).
+        self._f_debut = FrenchDateEdit(optional=True)
+        self._f_fin = FrenchDateEdit(optional=True)
+        self._f_debut.setToolTip("Facultative : sans date, le congé est rattaché au mois consulté.")
+        self._f_fin.setToolTip("Facultative.")
         self._f_debut.changed.connect(self._sync_quota_label)
         self._f_fin.changed.connect(self._sync_quota_label)
         self._lbl_quota = QLabel("—")
         self._lbl_elapsed = QLabel("—")
+        self._f_lieu = QLineEdit()
+        self._f_lieu.setPlaceholderText("Facultatif")
+        self._f_lieu.setMaxLength(256)
         self._f_obs = QLineEdit()
         self._f_obs.setPlaceholderText("Observation")
-        fl.addRow("Type :", self._f_type)
         fl.addRow("Date début :", self._f_debut)
         fl.addRow("Date fin :", self._f_fin)
         fl.addRow("Quota jours :", self._lbl_quota)
         fl.addRow("Jours écoulés :", self._lbl_elapsed)
+        fl.addRow("Lieu :", self._f_lieu)
         fl.addRow("Observation :", self._f_obs)
         self._btn_save = QPushButton("Enregistrer la fiche")
         self._btn_save.setObjectName("gainPerteBtnPrimary")
@@ -268,11 +258,6 @@ class CongesView(QWidget):
         lay.addWidget(split, stretch=1)
         return w
 
-    def _on_tab_changed(self, index: int) -> None:
-        self._alerts_only = index == 1
-        self._apply_filters()
-        self._update_summary()
-
     def mark_dirty(self) -> None:
         self._view_data.mark_stale()
 
@@ -280,10 +265,6 @@ class CongesView(QWidget):
         self.mark_dirty()
 
     def on_page_activated(self) -> None:
-        if CongesView._pending_alerts_tab:
-            self._mode_tabs.setCurrentIndex(1)
-            self._alerts_only = True
-            CongesView._pending_alerts_tab = False
         self._refresh_action_state()
         if self._view_data.needs_load():
             self._reload_lists_async()
@@ -318,16 +299,12 @@ class CongesView(QWidget):
 
     def _update_summary(self) -> None:
         self._summary.hide()
-        ref = reference_date_for_conge_alert(self._scoped_settings)
-        n_alert = sum(1 for r in self._all_rows if r.is_long_alert)
-        tab = "Alertes" if self._alerts_only else "Congés"
+        ref = reference_date_for_conges(self._scoped_settings)
         self._summary.setText(
-            f"<b>{self._period_label()}</b> — {len(self._all_rows)} en congé — "
-            f"<b>{n_alert}</b> alerte(s) &gt; {CONGE_ALERT_MIN_DAYS} j. "
-            f"(réf. {ref.strftime('%d/%m/%Y')}) — affichés ({tab}) : {len(self._display_rows)}"
+            f"<b>{self._period_label()}</b> — {len(self._all_rows)} en congé "
+            f"(réf. {ref.strftime('%d/%m/%Y')}) — affichés : {len(self._display_rows)}"
         )
         self._chip_conges.setText(self._stat_chip("Congés", len(self._all_rows), "#5e35b1"))
-        self._chip_alerts.setText(self._stat_chip("Alertes", n_alert, "#e65100"))
         self._count_lbl.setText(f"{len(self._display_rows)} ligne(s) visibles")
 
     def _parse_ym(self, ym: str) -> tuple[int, int] | None:
@@ -408,6 +385,10 @@ class CongesView(QWidget):
         self._fill_mois_combo(tp[1] if tp else None)
         self._combo_annee.blockSignals(False)
         self._combo_mois.blockSignals(False)
+        # Mémorise le mois affiché (comme Missions / Désertions) : sans cela, un congé
+        # sans date de début ne pouvait pas être rattaché au mois consulté.
+        year, month = self._combo_annee.currentData(), self._combo_mois.currentData()
+        self._view_mois = f"{int(year):04d}-{int(month):02d}" if year and month else None
         if mois_actif and (p := self._parse_ym(mois_actif)):
             self._lbl_mois_actif_ref.setText(f"(mois actif : {_MOIS_FR[p[1] - 1]} {p[0]})")
         else:
@@ -482,6 +463,9 @@ class CongesView(QWidget):
         self._reload_lists_async()
 
     def _apply_filters(self) -> None:
+        selected_structure = self._filter_structure.currentData()
+        if selected_structure is None:
+            selected_structure = self._filter_structure.property("selectedStructure")
         q = self._search.text()
         base = list(self._all_rows)
         if self._chk_history.isChecked():
@@ -491,12 +475,21 @@ class CongesView(QWidget):
                 if k and k not in seen:
                     base.append(m)
                     seen.add(k)
-        if self._alerts_only:
-            base = [r for r in base if r.is_long_alert]
+        structures = sorted({(r.liste.structure or '').strip() for r in base if (r.liste.structure or '').strip()}, key=str.casefold)
+        self._filter_structure.blockSignals(True)
+        self._filter_structure.clear()
+        self._filter_structure.addItem('Toutes les structures', None)
+        for structure in structures:
+            self._filter_structure.addItem(structure, structure)
+        self._filter_structure.setCurrentIndex(max(0, self._filter_structure.findData(selected_structure)))
+        self._filter_structure.blockSignals(False)
+        selected_structure = self._filter_structure.currentData()
+        self._filter_structure.setProperty("selectedStructure", selected_structure)
         self._display_rows = [
             r
             for r in base
             if row_matches_conge_search(r.liste, q, r.conge)
+            and (selected_structure is None or (r.liste.structure or '').strip() == selected_structure)
         ]
         self._fill_table()
         self._update_summary()
@@ -514,14 +507,10 @@ class CongesView(QWidget):
         self._tbl.setSortingEnabled(False)
         self._tbl.blockSignals(True)
         self._tbl.setRowCount(len(self._display_rows))
-        visible_keys = {self._movement_key(m) for m in self._display_rows}
-        self._checked &= visible_keys
         for i, m in enumerate(self._display_rows):
             r, c = m.liste, m.conge
             key = self._movement_key(m)
             elapsed_s = str(m.elapsed_days) if m.elapsed_days is not None else "—"
-            if m.is_long_alert:
-                elapsed_s = f"⚠ {elapsed_s}"
             key_item = QTableWidgetItem(key)
             key_item.setData(Qt.ItemDataRole.UserRole, key)
             key_item.setFlags(
@@ -537,12 +526,12 @@ class CongesView(QWidget):
                 (1, r.noms or ""),
                 (2, r.grade or ""),
                 (3, r.structure or ""),
-                (4, (c.type_label if c else "") or ""),
-                (5, (c.date_debut if c else "") or ""),
-                (6, (c.date_fin if c else "") or ""),
-                (7, (c.quota_jours if c else "") or ""),
-                (8, elapsed_s),
-                (9, r.position_admin or ""),
+                (4, (c.date_debut if c else "") or ""),
+                (5, (c.date_fin if c else "") or ""),
+                (6, (c.quota_jours if c else "") or ""),
+                (7, elapsed_s),
+                (8, r.position_admin or ""),
+                (9, (c.lieu if c else "") or ""),
             ):
                 cell = GradeSortTableWidgetItem(text, gh) if col == 2 else QTableWidgetItem(text)
                 cell.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
@@ -594,19 +583,20 @@ class CongesView(QWidget):
                 return m
         return None
 
-    def _conge_dates(self) -> tuple[date, date] | None:
-        d0 = self._f_debut.to_datetime()
-        d1 = self._f_fin.to_datetime()
-        if d0 is None or d1 is None:
-            return None
-        return d0.date(), d1.date()
+    def _conge_dates(self) -> tuple[date | None, date | None]:
+        """Dates facultatives ; ``ValueError`` si un champ rempli est invalide."""
+        from sme_gend.ui.conge_edit_dialog import optional_date
+
+        return optional_date(self._f_debut, "début"), optional_date(self._f_fin, "fin")
 
     def _sync_quota_label(self) -> None:
-        pair = self._conge_dates()
-        if pair is None:
+        try:
+            d0, d1 = self._conge_dates()
+        except ValueError:
+            d0 = d1 = None
+        if d0 is None or d1 is None:
             self._lbl_quota.setText("—")
             return
-        d0, d1 = pair
         quota = quota_days_between(d0, d1)
         if quota is None:
             self._lbl_quota.setText("—")
@@ -620,21 +610,17 @@ class CongesView(QWidget):
             self._lbl_agent.setText("Aucune ligne sélectionnée")
             self._lbl_grade.setText("—")
             self._lbl_structure.setText("—")
-            self._f_type.setCurrentIndex(0)
             self._f_debut.set_empty()
             self._f_fin.set_empty()
             self._lbl_quota.setText("—")
             self._lbl_elapsed.setText("—")
+            self._f_lieu.clear()
             self._f_obs.clear()
             return
         r, c = m.liste, m.conge
         self._lbl_agent.setText(r.noms or self._movement_key(m))
         self._lbl_grade.setText(self._ensure_grade_sort().display_label(r.grade) or "—")
         self._lbl_structure.setText(r.structure or "—")
-        if c and c.type_conge:
-            idx = self._f_type.findData(c.type_conge)
-            if idx >= 0:
-                self._f_type.setCurrentIndex(idx)
         if c and c.date_debut:
             self._f_debut.set_from_text(c.date_debut)
         else:
@@ -645,9 +631,8 @@ class CongesView(QWidget):
             self._f_fin.set_empty()
         self._sync_quota_label()
         elapsed = str(m.elapsed_days) if m.elapsed_days is not None else "—"
-        if m.is_long_alert:
-            elapsed = f"⚠ {elapsed}"
         self._lbl_elapsed.setText(elapsed)
+        self._f_lieu.setText((c.lieu if c else "") or "")
         self._f_obs.setText((c.observation if c else "") or "")
 
     def _refresh_action_state(self) -> None:
@@ -690,25 +675,22 @@ class CongesView(QWidget):
         if not key:
             QMessageBox.warning(self, "Congés", "Identifiant agent manquant.")
             return
-        pair = self._conge_dates()
-        if pair is None:
-            QMessageBox.warning(
-                self,
-                "Congés",
-                "Renseignez la date de début et la date de fin (jj/mm/aaaa).",
-            )
+        try:
+            d0, d1 = self._conge_dates()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Congés", str(exc))
             return
-        d0, d1 = pair
-        if d1 < d0:
+        if d0 is not None and d1 is not None and d1 < d0:
             QMessageBox.warning(self, "Congés", "La date de fin doit être ≥ à la date de début.")
             return
         payload = {
-            "type_code": str(self._f_type.currentData()),
+            "type_code": CONGE_TYPE_ADMIN,  # un seul type : CongéAdmin = Congé
             "date_debut": d0,
             "date_fin": d1,
             "quota_jours": quota_days_between(d0, d1),
+            "lieu": self._f_lieu.text().strip() or None,
             "observation": self._f_obs.text().strip() or None,
-            "sme_mois": self._view_mois,
+            "sme_mois": self._view_mois or (load_sme_context().mois_actif or "").strip() or None,
         }
         if not confirm_yes_no(
             self,
@@ -783,7 +765,8 @@ class CongesView(QWidget):
             ws = wb.active
             ws.title = "Congés"
             headers = (
-                "Nom", "Grade", "Structure", "Type", "Début", "Fin", "Jours", "Écoulés", "Alerte", "Padmin",
+                "Nom", "Grade", "Structure", "Début", "Fin", "Jours", "Écoulés", "Padmin",
+                "Lieu",
             )
             for col, h in enumerate(headers, 1):
                 write_literal_cell_value(ws, 1, col, h)
@@ -793,13 +776,12 @@ class CongesView(QWidget):
                 write_literal_cell_value(ws, i, 1, r.noms or "")
                 write_literal_cell_value(ws, i, 2, r.grade or "")
                 write_literal_cell_value(ws, i, 3, r.structure or "")
-                write_literal_cell_value(ws, i, 4, (c.type_label if c else "") or "")
-                write_literal_cell_value(ws, i, 5, (c.date_debut if c else "") or "")
-                write_literal_cell_value(ws, i, 6, (c.date_fin if c else "") or "")
-                write_literal_cell_value(ws, i, 7, (c.quota_jours if c else "") or "")
-                write_literal_cell_value(ws, i, 8, m.elapsed_days if m.elapsed_days is not None else "")
-                write_literal_cell_value(ws, i, 9, "Oui" if m.is_long_alert else "")
-                write_literal_cell_value(ws, i, 10, r.position_admin or "")
+                write_literal_cell_value(ws, i, 4, (c.date_debut if c else "") or "")
+                write_literal_cell_value(ws, i, 5, (c.date_fin if c else "") or "")
+                write_literal_cell_value(ws, i, 6, (c.quota_jours if c else "") or "")
+                write_literal_cell_value(ws, i, 7, m.elapsed_days if m.elapsed_days is not None else "")
+                write_literal_cell_value(ws, i, 8, r.position_admin or "")
+                write_literal_cell_value(ws, i, 9, (c.lieu if c else "") or "")
             from sme_gend.services.malade_punis_export import _autosize
             _autosize(ws, headers, 2, max(1, len(rows) + 1))
             wb.save(dest)

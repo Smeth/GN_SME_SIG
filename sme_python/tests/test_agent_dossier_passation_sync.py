@@ -20,6 +20,7 @@ class _FakeDossierRepo:
         self.agent_id = agent_id
         self.deleted_passation_ids: list[int] = []
         self.sync_grade_calls: list[tuple[int, str]] = []
+        self.updated_passations: list[tuple[int, dict]] = []
 
     def resolve_agent_id(self, *, carriere_id: str | None = None, legacy_id: str | None = None) -> int:
         return self.agent_id
@@ -44,7 +45,7 @@ class _FakeDossierRepo:
         return 99
 
     def update_passation(self, passation_id: int, **kwargs) -> None:
-        pass
+        self.updated_passations.append((passation_id, kwargs))
 
 
 def _row(**kwargs) -> ListeGeneraleRow:
@@ -128,6 +129,50 @@ def test_add_passation_skips_projection_when_no_sync_fiche(monkeypatch) -> None:
     svc = AgentDossierService(object())
     svc.add_passation(_row(), grade_libelle="ADC", sync_fiche=False)
     assert repo.sync_grade_calls == []
+
+
+def test_update_passation_accepts_expected_and_reprojects_old_and_new_dates(monkeypatch) -> None:
+    repo = _FakeDossierRepo()
+    cache_invalidated = []
+    monkeypatch.setattr(
+        "sme_gend.services.agent_dossier_service.MySQLAgentDossierRepository",
+        lambda _s: repo,
+    )
+    monkeypatch.setattr(
+        "sme_gend.services.liste_generale_cache.invalidate_liste_cache",
+        lambda settings: cache_invalidated.append(settings),
+    )
+    event = repo.list_passations(7)[0]
+
+    AgentDossierService(object()).update_passation(
+        _row(), event.id, expected=event, grade_libelle=event.grade_libelle,
+        date_passation=date(2020, 3, 15), ndecision=event.ndecision, obs=event.obs,
+    )
+
+    assert repo.updated_passations == [(55, {
+        "grade_libelle": "MDL", "date_passation": date(2020, 3, 15),
+        "ndecision": None, "obs": None,
+    })]
+    assert repo.sync_grade_calls == [(7, "100")]
+    assert len(cache_invalidated) == 1
+
+
+def test_update_passation_rejects_stale_expected_snapshot(monkeypatch) -> None:
+    repo = _FakeDossierRepo()
+    monkeypatch.setattr(
+        "sme_gend.services.agent_dossier_service.MySQLAgentDossierRepository",
+        lambda _s: repo,
+    )
+    stale = AgentPassationGradeRow(
+        id=55, agent_id=7, grade_libelle="OLD", date_passation=date(2019, 6, 1),
+    )
+
+    with pytest.raises(ValueError, match="modifié ou supprimé"):
+        AgentDossierService(object()).update_passation(
+            _row(), 55, expected=stale, grade_libelle="MDL",
+            date_passation=date(2020, 3, 15),
+        )
+    assert repo.updated_passations == []
 
 
 @pytest.fixture(autouse=True)

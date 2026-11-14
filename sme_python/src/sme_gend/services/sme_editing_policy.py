@@ -101,8 +101,8 @@ def evaluate_editing_state(
         return _edit_state_cache[cache_key]
     if not mois:
         return SmeEditingState(
-            False,
-            "Aucun mois actif défini : les modifications ne sont pas rattachées à une période SME. "
+            True,
+            "Aucun mois actif défini : saisie bloquée pour éviter des modifications sans période SME. "
             "Définissez le mois actif (Piloter le mois SME → Gestion des mois et archives).",
             "",
             None,
@@ -123,8 +123,8 @@ def evaluate_editing_state(
     if not repo.table_exists():
         return _store(
             SmeEditingState(
-                False,
-                "Table sme_periode absente : verrouillage par période désactivé.",
+                True,
+                "Table sme_periode absente : saisie bloquée. Vérifiez la configuration de la base.",
                 mois,
                 None,
                 None,
@@ -138,8 +138,8 @@ def evaluate_editing_state(
     if match is None:
         return _store(
             SmeEditingState(
-                False,
-                f'Aucune ligne sme_periode pour « {mois} » : édition autorisée (vérifiez la cohérence des périodes).',
+                True,
+                f'Période « {mois} » absente : saisie bloquée. Sélectionnez ou créez une période SME avant de modifier les données.',
                 mois,
                 None,
                 None,

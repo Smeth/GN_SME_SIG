@@ -14,7 +14,10 @@ from sme_gend.services.numerique_padmin import PADMIN_CONGE_ADMIN
 
 def test_padmin_to_conge_type() -> None:
     assert padmin_to_conge_type(PADMIN_CONGE_ADMIN) == CONGE_TYPE_ADMIN
-    assert padmin_to_conge_type("Congé exp") == "EXPECTATIVE" or padmin_to_conge_type("CongéExp")
+    # CongéExp supprimé : seule la position CongéAdmin est un congé.
+    assert padmin_to_conge_type("CongéExp") is None
+    # « Congé maladie » est une variante de Malade, pas un congé.
+    assert padmin_to_conge_type("Congé maladie") is None
 
 
 def test_quota_days_between() -> None:

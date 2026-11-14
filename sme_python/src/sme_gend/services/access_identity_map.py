@@ -4,7 +4,7 @@ import re
 
 TABLE = "SGI_AgentIdentity"
 PERSON_TABLES = frozenset({"tabmission", "tabmalade", "tabdeserteur", "tabstagelocal",
-    "tabstageex", "tabstageinterne", "tabgainperte", "tabconge"})
+    "tabstageex", "tabstageinterne", "tabgainperte", "tabconge", "tabpunition", "tabcongeadmin", "tabmiseroute"})
 
 
 def validate_identity_pairs(rows):

@@ -54,7 +54,7 @@ FIELD_LABELS_FR: dict[str, str] = {
     "fonction": "Fonction",
     "subdivision_arme": "Subdivision d’arme",
     "date_service": "Date de service",
-    "ndecision": "N° décision",
+    "ndecision": "N° décision d'engagement",
     "matricule_militaire": "Matricule militaire",
     "matricule_solde": "Matricule solde",
     "diplome": "Diplôme",

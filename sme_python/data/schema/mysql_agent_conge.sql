@@ -5,9 +5,10 @@ CREATE TABLE IF NOT EXISTS agent_conge (
   agent_id BIGINT NOT NULL,
   sme_periode_id BIGINT DEFAULT NULL,
   type_conge_code VARCHAR(32) NOT NULL COMMENT 'ADMIN, EXPECTATIVE, AUTRE',
-  date_debut DATE NOT NULL,
+  date_debut DATE DEFAULT NULL COMMENT 'Facultative : congé sans dates connues = mois SME',
   date_fin DATE DEFAULT NULL,
   quota_jours DECIMAL(7, 2) DEFAULT NULL COMMENT 'Jours ouvrés / quota saisi',
+  lieu VARCHAR(256) DEFAULT NULL COMMENT 'Facultatif — Access TabCongeAdmin.LieuConge',
   observation TEXT,
   source_code VARCHAR(32) NOT NULL DEFAULT 'saisie'
     COMMENT 'import_padmin, import_access, saisie',

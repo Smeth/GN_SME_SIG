@@ -70,6 +70,34 @@ def test_return_cancel_does_not_write(monkeypatch):
     complete.assert_not_called()
 
 
+def test_conge_return_uses_manually_selected_position(monkeypatch):
+    from sme_gend.ui import activity_return_action as module
+    from sme_gend.services import activity_completion as service
+
+    actual_date = date(2026, 9, 17)
+    monkeypatch.setattr(
+        module.ActivityReturnDialog, 'run', lambda *a, **kw: actual_date
+    )
+    monkeypatch.setattr(
+        'sme_gend.config.liste_generale_scope.resolve_liste_view_mois',
+        lambda _: '2026-09',
+    )
+    choose_position = Mock(return_value='Mission')
+    monkeypatch.setattr(module, '_choose_conge_return_position', choose_position)
+    complete = Mock(return_value=service.ActivityCompletionResult(
+        1, actual_date, 'Mission'
+    ))
+    monkeypatch.setattr(service, 'complete_activity', complete)
+    monkeypatch.setattr(QMessageBox, 'information', Mock())
+
+    request = ('42', SimpleNamespace(noms='Agent 1', id='1'), None)
+    result = module.run_activity_return(None, object(), 'conge', [request], title='Congés')
+
+    assert result == {'42'}
+    assert complete.call_args.kwargs['return_position'] == 'Mission'
+    choose_position.assert_called_once()
+
+
 def test_return_dialog_requires_a_valid_date(monkeypatch):
     from sme_gend.ui.activity_return_action import ActivityReturnDialog
     app = QApplication.instance() or QApplication([])

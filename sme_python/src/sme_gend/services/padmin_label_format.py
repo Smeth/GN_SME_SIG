@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from sme_gend.models.padmin_ref import PadminRefRow
 from sme_gend.padmin_present import _collapsed
+from sme_gend.services.position_codes import canonical_position_label
 
 
 def resolve_padmin_label(
@@ -13,13 +14,13 @@ def resolve_padmin_label(
     padmins: Sequence[PadminRefRow] | None = None,
 ) -> str:
     """Ramène un libellé saisi vers le libellé canonique du référentiel."""
-    s = (raw or "").strip()
+    s = canonical_position_label(raw)
     if not s:
         return ""
     cf = s.casefold()
     col = _collapsed(s)
     for p in padmins or ():
-        lib = (p.libelle or "").strip()
+        lib = canonical_position_label(p.libelle)
         if not lib:
             continue
         if lib.casefold() == cf or _collapsed(lib) == col:

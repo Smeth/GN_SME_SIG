@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -62,7 +63,7 @@ from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
 StageKind = Literal["local", "ex", "interne"]
 
-_PADMIN_STAGE_INTERNE = "Stage interne"
+_PADMIN_STAGE_INTERNE = "StageInterne"  # libellé exact du référentiel (Access)
 
 _MOIS_FR = (
     "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
@@ -175,6 +176,7 @@ def _build_stage_toolbar(
     nature_filter: QComboBox,
     lbl_checked: QLabel,
     action_buttons: list[QWidget],
+    structure_filter: QComboBox | None = None,
 ) -> QFrame:
     """Ligne filtres (recherche large) + ligne boutons en dessous."""
     action_bar = QFrame()
@@ -195,6 +197,11 @@ def _build_stage_toolbar(
     filter_row.addWidget(lbl_nat)
     nature_filter.setMinimumWidth(220)
     filter_row.addWidget(nature_filter)
+    if structure_filter is not None:
+        lbl_struct = QLabel("Structure")
+        lbl_struct.setObjectName("gainPerteToolbarLabel")
+        filter_row.addWidget(lbl_struct)
+        filter_row.addWidget(structure_filter)
     filter_row.addWidget(lbl_checked)
 
     btn_row = QHBoxLayout()
@@ -217,13 +224,29 @@ def _stat_chip_html(label: str, count: int, *, bg: str) -> str:
 
 
 def _parse_stage_dates(detail: StageDetail | None) -> tuple[str, str]:
+    """(début, fin) en jj/mm/aaaa depuis la période affichée.
+
+    Un texte libre d'Access (« DU 07/09/2026 AU 18/02/2027 ») est lu par
+    ``parse_stage_period`` ; illisible (« 2026-2027 », vide…) → ("", "") : le texte
+    n'est jamais recopié tel quel dans la date de début.
+    """
     if detail is None or not (detail.date_debut_fin or "").strip():
         return "", ""
     ddf = detail.date_debut_fin.strip()
     if " — " in ddf:
         deb, fin = ddf.split(" — ", 1)
         return deb.strip(), fin.strip()
-    return ddf, ""
+    from sme_gend.services.stage_period_text import OK, INVERTED, SINGLE, parse_stage_period
+
+    period = parse_stage_period(ddf)
+    fmt = lambda d: d.strftime("%d/%m/%Y") if d else ""
+    if period.status == OK:
+        return fmt(period.start), fmt(period.end)
+    if period.status == INVERTED:
+        return fmt(period.start), ""
+    if period.status == SINGLE and re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}", ddf):
+        return ddf, ""  # date seule affichée par l'application (début connu, fin inconnue)
+    return "", ""
 
 
 def _stage_ddf(deb: str, fin: str) -> str | None:
@@ -266,6 +289,7 @@ class StagesView(QWidget):
         self._view_mois: str | None = None
         self._mois_catalog: list[str] = []
         self._scoped_settings: Settings = settings
+        vars(self).setdefault("_structure_filters", {})  # rempli par les onglets
         self._liste = ListeGeneraleRepository(settings)
         self._sat = NumeriqueSatelliteRepository(settings)
         self._view_data = ViewDataState(stale=True)
@@ -391,6 +415,9 @@ class StagesView(QWidget):
         nature_filter.setMinimumWidth(200)
         nature_filter.addItem("Toutes les natures", NATURE_FILTER_ALL)
         nature_filter.currentIndexChanged.connect(lambda: self._apply_filters(kind))
+        from sme_gend.ui.structure_filter import make_structure_filter
+        structure_filter = make_structure_filter(lambda *_: self._apply_filters(kind))
+        vars(self).setdefault("_structure_filters", {})[kind] = structure_filter
 
         lbl_checked = QLabel("0 coché(s)")
         lbl_checked.setObjectName("gainPerteCount")
@@ -447,6 +474,7 @@ class StagesView(QWidget):
                     btn_refresh,
                     btn_export,
                 ],
+                structure_filter,
             )
         )
 
@@ -557,6 +585,9 @@ class StagesView(QWidget):
         nature_filter.setMinimumWidth(200)
         nature_filter.addItem("Toutes les natures", NATURE_FILTER_ALL)
         nature_filter.currentIndexChanged.connect(lambda: self._apply_filters("interne"))
+        from sme_gend.ui.structure_filter import make_structure_filter
+        structure_filter = make_structure_filter(lambda *_: self._apply_filters("interne"))
+        vars(self).setdefault("_structure_filters", {})["interne"] = structure_filter
 
         lbl_checked = QLabel("0 coché(s)")
         lbl_checked.setObjectName("gainPerteCount")
@@ -610,6 +641,7 @@ class StagesView(QWidget):
                     btn_refresh,
                     btn_export,
                 ],
+                structure_filter,
             )
         )
 
@@ -1086,12 +1118,18 @@ class StagesView(QWidget):
         q = self._search_for(kind).text()
         nature_filter = self._nature_combo_for(kind).currentData()
         details = self._details_for(kind)
+        rows_all = self._rows_all_for(kind)
+        from sme_gend.ui.structure_filter import refresh_structure_filter, structure_matches
+        combo = vars(self).get("_structure_filters", {}).get(kind)
+        structure = refresh_structure_filter(combo, (r.structure for r in rows_all)) if combo is not None else None
         filtered: list[ListeGeneraleRow] = []
-        for r in self._rows_all_for(kind):
+        for r in rows_all:
             detail = stage_detail_for_row(r, details)
             if not row_matches_stage_search(r, q, detail):
                 continue
             if not row_matches_nature_filter(detail, nature_filter):
+                continue
+            if not structure_matches(r.structure, structure):
                 continue
             filtered.append(r)
         if kind == "local":
@@ -1661,6 +1699,16 @@ class StagesView(QWidget):
         if kind != 'interne' and not deb:
             QMessageBox.warning(self, "Stages", "La date de début est obligatoire.")
             return
+        # Même contrôle que la fiche stage du dossier : une date tapée doit être complète
+        # et valide (sinon elle était enregistrée vide sans message), fin ≥ début.
+        d_deb = f_deb.to_datetime() if deb else None
+        d_fin = f_fin.to_datetime() if fin else None
+        if (deb and d_deb is None) or (fin and d_fin is None):
+            QMessageBox.warning(self, "Stages", "Date incomplète ou invalide : saisissez jj/mm/aaaa ou laissez le champ vide.")
+            return
+        if d_deb is not None and d_fin is not None and d_fin < d_deb:
+            QMessageBox.warning(self, "Stages", "La date de fin doit être postérieure ou égale à la date de début.")
+            return
         detail = StageDetail(
             nature_stage=_combo_nature_text(nature) or None,
             lieu_stage=lieu.text().strip() or None,
@@ -1803,7 +1851,8 @@ class StagesView(QWidget):
                             raise ValueError('Agent introuvable. Rechargez les données.')
                         if personnel.get_by_id(cur.id) != cur:
                             raise ValueError('La situation de cet agent a changé. Rechargez les données avant de terminer son stage.')
-                        if not already_present and _norm_padmin(cur.position_admin) != _norm_padmin(padmin_for_stage_kind(kind)):
+                        from sme_gend.services.position_codes import same_position
+                        if not already_present and not same_position(cur.position_admin, padmin_for_stage_kind(kind)):
                             raise ValueError('Cet agent possède maintenant une autre position. Sa nouvelle activité a été conservée.')
                         with MySQLConnection(self._scoped_settings).connect() as connection:
                             with connection.cursor() as cursor:

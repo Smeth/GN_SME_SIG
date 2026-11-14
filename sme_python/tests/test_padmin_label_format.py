@@ -23,6 +23,15 @@ def test_padmin_combo_items_dedupes() -> None:
     assert labels == ["Malade", "Présent"]
 
 
+def test_mission_alias_is_shown_only_as_canonical_mission() -> None:
+    padmins = [
+        PadminRefRow(libelle="Mission", compte_comme_present=False, ordre_tri=1),
+        PadminRefRow(libelle="En mission", compte_comme_present=False, ordre_tri=2),
+    ]
+
+    assert padmin_combo_items(padmins) == [("Mission", "Mission")]
+
+
 def test_padmin_matches_filter_canonical() -> None:
     padmins = [PadminRefRow(libelle="Présent", compte_comme_present=True, ordre_tri=1)]
     assert padmin_matches_filter("present", "Présent", padmins=padmins)

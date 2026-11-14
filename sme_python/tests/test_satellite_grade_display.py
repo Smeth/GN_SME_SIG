@@ -60,8 +60,11 @@ def test_actual_satellite_tables_show_codes_without_mutating_rows(app, kind):
         _clear_malade_form=MagicMock(), _update_malade_checked_label=MagicMock(),
         _tbl_punis=table, _punis_rows=[row], _punis_checked=set(),
         _on_punis_select=MagicMock(), _update_punis_checked_label=MagicMock(),
+        _punis_detail=lambda r: SimpleNamespace(lieu_detention=None, peine=None, motif=r.obs),
         _movement_key=lambda m: m.liste.id,
-        _display_rows=[SimpleNamespace(liste=row, conge=None, elapsed_days=None, is_long_alert=False)],
+        _display_rows=[SimpleNamespace(
+            liste=row, conge=None, elapsed_days=None, is_long_alert=False, is_overdue_alert=False
+        )],
     )
     fill = {
         "conge": CongesView._fill_table,

@@ -99,5 +99,18 @@ class NumeriqueSatelliteRepository:
     def upsert_desertion(self, person_id: str, detail: DeserteurDetail, *, expected=UNSET) -> None:
         return self._impl.upsert_desertion(person_id, detail, **({} if expected is UNSET else {"expected": expected}))
 
-    def delete_desertion(self, person_id: str, *, expected=UNSET) -> None:
+    def delete_desertion(self, person_id: str, *, expected=UNSET) -> int:
+        """Nombre de fiches réellement supprimées (0 si aucune fiche dans le mois)."""
         return self._impl.delete_desertion(person_id, **({} if expected is UNSET else {"expected": expected}))
+
+    def load_punitions(self, carriere_ids):
+        return self._impl.load_punitions(carriere_ids)
+
+    def save_punition(self, carriere_id: str, detail, *, expected=UNSET):
+        return self._impl.save_punition(carriere_id, detail, **({} if expected is UNSET else {"expected": expected}))
+
+    def load_mises_en_route(self, carriere_ids):
+        return self._impl.load_mises_en_route(carriere_ids)
+
+    def save_mise_en_route(self, carriere_id: str, detail, *, expected=UNSET):
+        return self._impl.save_mise_en_route(carriere_id, detail, **({} if expected is UNSET else {"expected": expected}))

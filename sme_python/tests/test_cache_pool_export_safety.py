@@ -93,4 +93,5 @@ def test_leave_details_choose_matching_type():
     details["conges"] = {"7": exp}
     details["conges_by_type"] = {("7", "ADMIN"): admin, ("7", "EXPECTATIVE"): exp}
     assert detail_cells(row, details)[3] == "2026-09-01"
-    assert detail_cells(replace(row, position_admin="CongéExp"), details)[3] == "2026-09-20"
+    # CongéExp supprimé : la position CongéAdmin reste liée à la fiche de type ADMIN.
+    assert detail_cells(replace(row, position_admin=" CongéAdmin "), details)[3] == "2026-09-01"

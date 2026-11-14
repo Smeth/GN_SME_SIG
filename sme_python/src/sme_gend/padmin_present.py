@@ -42,7 +42,6 @@ def _non_present_exact_codes() -> frozenset[str]:
             npa.PADMIN_DETACHE,
             npa.PADMIN_DESERTEUR,
             npa.PADMIN_CONGE_ADMIN,
-            npa.PADMIN_CONGE_EXP,
             npa.PADMIN_MISSION,
             npa.PADMIN_MALADE,
             npa.PADMIN_INST_MR,

@@ -36,7 +36,7 @@ def test_edition_grade_filter_matches_reference_label_and_code(app):
 def test_mission_nature_combines_with_search_and_history(app):
     from sme_gend.ui.views.missions_view import MissionsView
     from sme_gend.models.numerique_satellite import MissionDetail
-    view = SimpleNamespace(_filter_nature=QComboBox(), _rows_all=[_row('1'), _row('2')],
+    view = SimpleNamespace(_filter_nature=QComboBox(), _filter_structure=QComboBox(), _rows_all=[_row('1'), _row('2')],
         _rows_history=[_row('3')], _search=QLineEdit(), _chk_history=QCheckBox(),
         _fill_table=Mock(), _update_summary=Mock(),
         _details={'1': MissionDetail('Escorte', None, None, None),
@@ -52,6 +52,23 @@ def test_mission_nature_combines_with_search_and_history(app):
     view._search.setText('Agent 3')
     MissionsView._apply_filters(view)
     assert [r.id for r in view._rows] == ['3']
+
+
+def test_mission_structure_filter_combines_with_other_filters(app):
+    from sme_gend.ui.views.missions_view import MissionsView
+    view = SimpleNamespace(_filter_nature=QComboBox(), _filter_structure=QComboBox(),
+        _rows_all=[_row('1'), _row('2')],
+        _rows_history=[], _search=QLineEdit(), _chk_history=QCheckBox(),
+        _fill_table=Mock(), _update_summary=Mock(), _details={})
+    from dataclasses import replace
+    view._rows_all = [replace(view._rows_all[0], structure='U001'), replace(view._rows_all[1], structure='U002')]
+    MissionsView._apply_filters(view)
+    view._filter_structure.setCurrentIndex(view._filter_structure.findData('U002'))
+    MissionsView._apply_filters(view)
+    assert [r.id for r in view._rows] == ['2']
+    view._search.setText('Agent 1')
+    MissionsView._apply_filters(view)
+    assert [r.id for r in view._rows] == []
 
 
 def test_structure_note_is_recorded_in_affectation_and_scope_is_reset(monkeypatch):

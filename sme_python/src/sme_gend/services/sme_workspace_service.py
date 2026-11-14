@@ -107,28 +107,18 @@ class SmeWorkspaceService:
         save_shared_model(self._settings, KEY_SME_WORKSPACE, payload)
 
     def list_mysql_months(self) -> list[str]:
-        """Mois connus en base (``sme_periode`` / TabSme), sans les archives fichier seules."""
+        """Calendar periods in MySQL; a failed read must not look like an empty calendar."""
         seen: set[str] = set()
         from sme_gend.repositories.mysql_connection import MySQLConnection
 
-        try:
-            mc = MySQLConnection(self._settings)
-            with mc.connect(read_only=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT annee_mois FROM sme_periode ORDER BY annee_mois"
-                    )
-                    for row in cur.fetchall():
-                        ym = canonical_sme_mois_yyyy_mm(str(row[0]))
-                        if ym:
-                            seen.add(ym)
-        except Exception:
-            pass
-        if self._sme.table_exists():
-            for r in self._sme.fetch_all():
-                ym = canonical_sme_mois_yyyy_mm(r.mois)
-                if ym:
-                    seen.add(ym)
+        mc = MySQLConnection(self._settings)
+        with mc.connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT annee_mois FROM sme_periode ORDER BY annee_mois")
+                for row in cur.fetchall():
+                    ym = canonical_sme_mois_yyyy_mm(str(row[0]))
+                    if ym:
+                        seen.add(ym)
         return sorted(seen)
 
     def list_known_months(self) -> list[str]:
@@ -138,6 +128,19 @@ class SmeWorkspaceService:
         seen: set[str] = set(self.list_mysql_months())
         seen.update(list_months_from_archives())
         return sorted(seen)
+
+    def month_career_counts(self) -> dict[str, int]:
+        """Distinguish an empty calendar entry from an imported workforce."""
+        from sme_gend.repositories.mysql_connection import MySQLConnection
+
+        with MySQLConnection(self._settings).connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT p.annee_mois, COUNT(c.id) FROM sme_periode p "
+                    "LEFT JOIN carriere_situation c ON c.sme_periode_id=p.id "
+                    "GROUP BY p.id, p.annee_mois"
+                )
+                return {str(month): int(count) for month, count in cur.fetchall()}
 
     def list_closed_months(self) -> list[str]:
         fermes: list[str] = []

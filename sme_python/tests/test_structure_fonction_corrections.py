@@ -131,6 +131,30 @@ def test_new_function_preserves_the_selected_structure_filter(service,monkeypatc
     view.close()
 
 
+def test_function_screen_opens_without_database_check_before_loading(service, monkeypatch):
+    check = MagicMock(side_effect=OSError('synthetic offline'))
+    monkeypatch.setattr(fn, 'evaluate_editing_state', check)
+    view = fn.FonctionsView(service)
+    check.assert_not_called()
+    assert not view._btn_add.isEnabled()
+    assert not view._vacants._btn_new.isEnabled()
+    view.close()
+
+
+def test_function_actions_fail_closed_when_month_check_is_unavailable(service, monkeypatch):
+    view = fn.FonctionsView(service)
+    view._view_data.finish_load()
+    view._vacants._stale = False
+    monkeypatch.setattr(fn, 'evaluate_editing_state', MagicMock(side_effect=OSError('synthetic offline')))
+    view._sync_actions()
+    view._vacants._sync_poste_actions()
+    assert not view._btn_add.isEnabled()
+    assert not view._vacants._btn_new.isEnabled()
+    assert 'connexion' in view._lock_banner.text()
+    assert 'connexion' in view._vacants._status.text()
+    view.close()
+
+
 def test_harmonization_does_not_report_identical_labels(settings,monkeypatch):
     from sme_gend.services import fonction_referentiel_harmonize as h
     label='DIRECTEUR DPF'

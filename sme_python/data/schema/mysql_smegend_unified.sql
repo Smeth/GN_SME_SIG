@@ -143,19 +143,21 @@ CREATE TABLE IF NOT EXISTS ref_diplome (
   UNIQUE KEY uk_ref_diplome_code (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Positions administratives par défaut (ref_position_admin)
+-- Positions administratives par défaut (ref_position_admin) : exactement les
+-- 11 valeurs de ListeGenerale.Padmin de la base Access d'origine, même graphie.
+-- Ne pas ajouter d'autres libellés : ils apparaîtraient dans tous les sélecteurs.
 INSERT IGNORE INTO ref_position_admin (libelle, compte_comme_present, ordre_tri) VALUES
   ('Présent', 1, 1),
-  ('Stage interne', 1, 2),
+  ('StageInterne', 0, 2),
   ('Détaché', 0, 3),
-  ('Congé maladie', 0, 4),
-  ('Permission', 0, 5),
-  ('Absent', 0, 6),
-  ('En mission', 0, 7),
-  ('Stage extérieur', 0, 8),
+  ('Mission', 0, 4),
+  ('Malade', 0, 5),
+  ('CongéAdmin', 0, 6),
+  ('StageLocal', 0, 7),
+  ('StageEx', 0, 8),
   ('Déserteur', 0, 9),
-  ('Retraite', 0, 10),
-  ('Suspendu', 0, 11);
+  ('Punis', 0, 10),
+  ('Inst Mise Route', 0, 11);
 
 -- ---------------------------------------------------------------------------
 -- Temps & import
@@ -252,6 +254,13 @@ CREATE TABLE IF NOT EXISTS carriere_situation (
   ordre_tri INT DEFAULT NULL,
   presseance INT DEFAULT NULL,
   obs TEXT,
+  punition_lieu_detention VARCHAR(256) DEFAULT NULL COMMENT 'Access TabPunition.LieuDeten',
+  punition_motif TEXT COMMENT 'Access TabPunition.motif',
+  punition_peine VARCHAR(256) DEFAULT NULL COMMENT 'Access TabPunition.Peine',
+  mise_route_destination VARCHAR(256) DEFAULT NULL COMMENT 'Instance de mise en route : destination',
+  mise_route_date DATE DEFAULT NULL COMMENT 'Instance de mise en route : date de mise en route',
+  mise_route_reference VARCHAR(256) DEFAULT NULL COMMENT 'Instance de mise en route : décision / note',
+  mise_route_obs TEXT COMMENT 'Access TabMiseRoute.OBS',
   structure_id BIGINT DEFAULT NULL,
   grade_id BIGINT DEFAULT NULL,
   position_admin_id BIGINT DEFAULT NULL,
@@ -344,6 +353,7 @@ CREATE TABLE IF NOT EXISTS parcours_stage (
   reference_dossier VARCHAR(256) DEFAULT NULL,
   source_ligne_legacy VARCHAR(32) DEFAULT NULL,
   observation TEXT,
+  periode_access VARCHAR(256) DEFAULT NULL COMMENT 'Texte DateDebutFin d''Access, jamais réécrit',
   import_lot_id BIGINT DEFAULT NULL,
   PRIMARY KEY (id),
   KEY idx_parcours_agent (agent_id, date_debut),

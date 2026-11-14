@@ -29,7 +29,7 @@ FILTERABLE_COLUMNS: tuple[tuple[str, str, ColumnKind], ...] = (
     ("date_service", "Date de service", "text"),
     ("anciennete_grade", "Ancienneté dans le grade", "duration"),
     ("duree_service", "Durée de service", "duration"),
-    ("ndecision", "N° décision", "text"),
+    ("ndecision", "N° décision d'engagement", "text"),
     ("diplome", "Diplôme", "text"),
     ("date_obtention", "Date diplôme", "text"),
     ("obs", "Observations", "text"),

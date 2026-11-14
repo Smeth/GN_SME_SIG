@@ -63,7 +63,9 @@ def _read(cur, agent_id, table, source_id, *, lock=False):
                 (' FOR UPDATE' if lock else ''), tuple(params))
     columns = [column[0] for column in cur.description]
     markers = [dict(zip(columns, row)) for row in cur.fetchall()]
-    returns = [row for row in markers if row['reference_decision'] != base and row['position_admin'] == 'Présent']
+    # Un retour se reconnaît à sa référence (retour d'activité / fin de stage), pas à son
+    # libellé : le retour peut avoir été fait vers une autre position que « Présent ».
+    returns = [row for row in markers if row['reference_decision'] != base]
     dates = {parse_access_date(row['date_debut']) for row in returns}
     if len(dates) != 1:
         raise ValueError('Aucun retour validé unique n’est rattaché à cette fiche ; régularisez son historique.')
@@ -167,12 +169,13 @@ def correct_activity_return(settings, snapshot, actual_return_date, reason, *, r
                         raise ValueError('Cette correction chevaucherait une autre position déjà enregistrée. '
                                          'La nouvelle activité a été conservée.')
                 elif changing_date:
-                    cur.execute('SELECT id FROM agent_position_event WHERE agent_id=%s AND date_debut<=%s '
+                    from sme_gend.services.position_codes import is_present_label
+                    cur.execute('SELECT id, position_admin FROM agent_position_event WHERE agent_id=%s AND date_debut<=%s '
                                 'AND (date_fin IS NULL OR date_fin>=%s) '
-                                "AND position_admin NOT IN ('Présent','Present') "
-                                'AND id NOT IN (' + ','.join(['%s'] * len(excluded)) + ') LIMIT 1 FOR UPDATE',
+                                'AND id NOT IN (' + ','.join(['%s'] * len(excluded)) + ') FOR UPDATE',
                                 (snapshot.agent_id, actual, actual, *excluded))
-                    if cur.fetchone() is not None:
+                    # « Présent » reconnu par son code (avec/sans accent, « Présent au corps »).
+                    if any(not is_present_label(label) for _id, label in cur.fetchall()):
                         raise ValueError('Une autre activité est encore ouverte à cette date. Régularisez cet enchaînement '
                                          'avant de corriger le retour ; aucune position n’a été remplacée.')
                 table = snapshot.source_table
@@ -180,13 +183,16 @@ def correct_activity_return(settings, snapshot, actual_return_date, reason, *, r
                     cur.execute(f'UPDATE {table} SET date_fin=%s WHERE id=%s AND agent_id=%s',
                                 (actual, snapshot.source_id, snapshot.agent_id))
                 marker = activity_return_reference(table, snapshot.source_id)
+                # La correction conserve la position de retour choisie à l'origine.
+                return_label = next((row['position_admin'] for row in reversed(returns)
+                                     if (row.get('position_admin') or '').strip()), 'Présent')
                 if changing_date:
                     cur.execute('DELETE FROM agent_position_event WHERE id IN (' +
                                 ','.join(['%s'] * len(returns)) + ') AND agent_id=%s',
                                 (*(row['id'] for row in returns), snapshot.agent_id))
                     record_position(settings, snapshot.agent_id, current.position_label, current.start_date, actual,
                         reference=f'sgi:auto:{table}:{snapshot.source_id}', project=False, automatic_return=False)
-                    record_position(settings, snapshot.agent_id, 'Présent', actual, reference=marker, project=False)
+                    record_position(settings, snapshot.agent_id, return_label, actual, reference=marker, project=False)
                 reference_ids = [row['id'] for row in returns]
                 cur.execute('UPDATE agent_position_event SET observation=%s WHERE agent_id=%s AND '
                             '(reference_decision=%s OR id IN (' + ','.join(['%s'] * len(reference_ids)) + '))',

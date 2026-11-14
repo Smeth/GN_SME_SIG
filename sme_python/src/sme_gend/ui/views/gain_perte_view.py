@@ -674,6 +674,10 @@ class GainPerteView(QWidget):
         filter_row.addWidget(self._btn_perte)
         filter_row.addWidget(self._btn_deces)
 
+        from sme_gend.ui.structure_filter import make_structure_filter
+        self._filter_structure = make_structure_filter(lambda *_: self._apply_filter())
+        filter_row.addWidget(self._filter_structure)
+
         self._search = QLineEdit()
         self._search.setObjectName("gainPerteSearch")
         self._search.setPlaceholderText("Rechercher nom, grade, matricule, motif…")
@@ -1046,6 +1050,11 @@ class GainPerteView(QWidget):
             rows = [r for r in base if r.is_deces]
         else:
             rows = base
+
+        if hasattr(self, "_filter_structure"):
+            from sme_gend.ui.structure_filter import refresh_structure_filter, structure_matches
+            selected_structure = refresh_structure_filter(self._filter_structure, (r.structure_code for r in base))
+            rows = [r for r in rows if structure_matches(r.structure_code, selected_structure)]
 
         query = self._search.text() if hasattr(self, "_search") else ""
         rows = [r for r in rows if search_values(query, r.id, r.grade, r.nom,

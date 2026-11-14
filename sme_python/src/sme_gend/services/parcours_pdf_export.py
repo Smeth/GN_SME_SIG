@@ -407,8 +407,11 @@ def build_dossier_html(row: ListeGeneraleRow, settings: Settings) -> str:
     body += section("Médailles et décorations", ["Distinction", "Date", "Décision"],
                     [[d.libelle, _fmt_date(d.date_attribution), d.numero_arrete] for d in distinctions], ["45%", "25%", "30%"])
     from sme_gend.services.position_admin_events import list_position_events
-    absences = [[position, _fmt_date(start), _fmt_date(end), " — ".join(str(v) for v in (lieu, reference, obs) if v)]
-                for position, start, end, lieu, reference, obs, _month in list_position_events(settings, leg)]
+    # Détachement : organisme d'accueil, lieu et référence (Access TabDetachement).
+    absences = [[position, _fmt_date(start), _fmt_date(end),
+                 " — ".join(f"{name} : {value}" for name, value in
+                            (("Autorite", autorite), ("Lieu", lieu), ("RefNds", reference)) if value)]
+                for position, start, end, autorite, lieu, reference, _month in list_position_events(settings, leg)]
     absences += [["Maladie", _fmt_date(m.date_debut), _fmt_date(m.date_fin), m.observation] for m in events.malades(leg)]
     absences += [[c.type_label, _fmt_date(c.date_debut), _fmt_date(c.date_fin), c.observation] for c in events.conges(leg)]
     absences += [["Désertion", _fmt_date(d.date_desertion), "", d.observation] for d in events.desertions(leg)]

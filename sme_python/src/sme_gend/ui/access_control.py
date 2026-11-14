@@ -27,6 +27,7 @@ PAGE_PERMISSION: dict[int, str | None] = {
     nav.PAGE_STAGES: "situation.stages",
     nav.PAGE_MISSIONS: "situation.missions",
     nav.PAGE_DESERTION: "situation.desertion",
+    nav.PAGE_MISE_ROUTE: "situation.mise_route",
     nav.PAGE_CONGES: "situation.conges",
     nav.PAGE_AVANCEMENT: "avancement.view",
     nav.PAGE_LIMITE_AGE: "attestations.limite_age",

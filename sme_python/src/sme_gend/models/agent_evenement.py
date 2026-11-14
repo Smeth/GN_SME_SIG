@@ -75,6 +75,7 @@ class AgentCongeRow:
     periode_sme: str | None
     source_code: str | None
     id: int | None = None
+    lieu: str | None = None
 
 
 @dataclass(slots=True)

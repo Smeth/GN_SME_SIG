@@ -73,6 +73,7 @@ def test_project_carriere_from_dossier_batch_loads_ref_cache_once(
 
     monkeypatch.setattr(sm, "MySQLConnection", _FakeMySQLConnection)
     monkeypatch.setattr(sm, "_active_mois", lambda: "2026-05")
+    monkeypatch.setattr("sme_gend.services.month_freeze.drop_frozen_careers", lambda settings, rows: list(rows))
     monkeypatch.setattr(
         "sme_gend.repositories.mysql_agent_dossier_repository.MySQLAgentDossierRepository",
         _FakeRepo,

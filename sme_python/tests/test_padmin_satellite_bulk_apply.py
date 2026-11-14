@@ -54,6 +54,8 @@ class _Personnel:
 
 @pytest.fixture
 def bulk_dependencies(monkeypatch):
+    monkeypatch.setattr('sme_gend.ui.bg_task.run_with_determinate_progress',
+                        lambda parent, title, total, work: work(lambda message: None))
     monkeypatch.setattr(apply,"position_edit",lambda *a,**kw:nullcontext())
     monkeypatch.setattr(apply, "_load_bulk_snapshots", lambda sat,kinds:{kind:{} for kind in kinds})
     personnel = _Personnel(None)
@@ -87,9 +89,11 @@ def test_bulk_update_uses_personnel_audit_service(
     row = _row()
     monkeypatch.setattr(apply, "_apply_form", lambda *_args, **_kwargs: None)
 
-    result = apply.bulk_apply_mission_or_stage(object(), object(), [row])
+    successful = set()
+    result = apply.bulk_apply_mission_or_stage(object(), object(), [row], successful_ids=successful)
 
     assert result == (1, [])
+    assert successful == {row.id}
     assert len(bulk_dependencies.updates) == 1
     before, after, motif = bulk_dependencies.updates[0]
     assert before == row
@@ -107,9 +111,11 @@ def test_bulk_satellite_failure_restores_previous_position(
 
     monkeypatch.setattr(apply, "_apply_form", fail_satellite_write)
 
-    count, errors = apply.bulk_apply_mission_or_stage(object(), object(), [row])
+    successful = set()
+    count, errors = apply.bulk_apply_mission_or_stage(object(), object(), [row], successful_ids=successful)
 
     assert count == 0
+    assert not successful
     assert len(bulk_dependencies.updates) == 1
     assert bulk_dependencies.persisted == {}
     assert "enregistrement annulé" in errors[0]

@@ -174,19 +174,23 @@ def run_portable_self_test(report_path: Path) -> int:
         reset_dialog.close()
         report['checks'].append('application_reset_choices')
         from sme_gend.services.month_backup import encode, decode, inspect_month_backup, MEMBER
-        from tempfile import TemporaryDirectory
         from zipfile import ZipFile
         import hashlib
-        with TemporaryDirectory() as temporary:
-            archive = Path(temporary) / 'month.zip'
-            payload = {'format':'sme-month','version':1,'month':'2026-09',
-                       'tables':{'sme_periode':[{'id':1,'annee_mois':'2026-09'}]}}
-            data=json.dumps(payload).encode()
+        # Keep this synthetic archive directly in the isolated self-test profile.
+        # Windows TemporaryDirectory creates a private ACL on its child folder;
+        # the frozen process can inherit a token that cannot write into it.
+        archive = report_path.parent / 'month.zip'
+        payload = {'format':'sme-month','version':1,'month':'2026-09',
+                   'tables':{'sme_periode':[{'id':1,'annee_mois':'2026-09'}]}}
+        data=json.dumps(payload).encode()
+        try:
             with ZipFile(archive,'w') as z:
                 z.writestr(MEMBER,data)
                 z.writestr('month_sha256.txt',hashlib.sha256(data).hexdigest())
             if inspect_month_backup(archive)['month']!='2026-09' or decode(encode(bytes([0,255])))!=bytes([0,255]):
                 raise RuntimeError('Lecture de sauvegarde mensuelle invalide.')
+        finally:
+            archive.unlink(missing_ok=True)
         report['checks'].append('monthly_backup_codec')
         login = LoginDialog(auth)
         QTimer.singleShot(50, login.reject)

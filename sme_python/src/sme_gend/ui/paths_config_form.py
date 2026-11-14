@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from sme_gend.config.ui_labels import IMPORT_MONTH_ACCESS_ACTION, IMPORT_MONTH_MENU_PATH
 
 from pathlib import Path
@@ -43,6 +44,24 @@ def _assert_configuration_access(*, bootstrap_configuration: bool = False) -> bo
     from sme_gend.services.action_permissions import assert_any_permission
     assert_any_permission("system.settings")
     return False
+
+
+def _normalized_path(value: str | None) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = os.path.expandvars(os.path.expanduser(value.strip()))
+    if not value:
+        return ""
+    return os.path.normcase(os.path.normpath(value))
+
+
+def _is_file(path: Path) -> bool:
+    """``Path.is_file`` sans exception : un partage réseau injoignable ou refusé
+    (WinError 1326, 53…) lève ``OSError`` au lieu de renvoyer ``False``."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 class PathsConfigForm(QWidget):
@@ -99,6 +118,7 @@ class PathsConfigForm(QWidget):
         shared_root = None if self._bootstrap_configuration else shared_media_root()
         if shared_root is not None and not user.personnel_media_local_override:
             media_init = str(shared_root)
+        self._initial_media_path = media_init
         def_arch = user_application_data_dir() / "sme_archives"
         def_media = user_application_data_dir() / "personnel_media"
 
@@ -380,6 +400,10 @@ class PathsConfigForm(QWidget):
         tdet_raw = self._tdet.text().strip()
         arch_raw = self._arch.text().strip()
         media_raw = self._media.text().strip()
+        media_changed = (
+            _normalized_path(media_raw)
+            != _normalized_path(getattr(self, "_initial_media_path", None))
+        )
         previous_paths = load_user_paths() if bootstrap else None
         if bootstrap:
             # Preserve all other local preferences, even paths unavailable on
@@ -401,7 +425,7 @@ class PathsConfigForm(QWidget):
 
         if db_raw and not bootstrap:
             p = Path(db_raw)
-            if not p.is_file():
+            if not _is_file(p):
                 QMessageBox.warning(
                     self,
                     "Base Access",
@@ -411,7 +435,7 @@ class PathsConfigForm(QWidget):
 
         if tpl_raw and not bootstrap:
             p = Path(tpl_raw)
-            if not p.is_file():
+            if not _is_file(p):
                 QMessageBox.warning(
                     self,
                     "Maquette Excel",
@@ -421,7 +445,7 @@ class PathsConfigForm(QWidget):
 
         if tnum_raw and not bootstrap:
             p = Path(tnum_raw)
-            if not p.is_file():
+            if not _is_file(p):
                 QMessageBox.warning(
                     self,
                     "Gabarit numérique",
@@ -431,7 +455,7 @@ class PathsConfigForm(QWidget):
 
         if tdet_raw and not bootstrap:
             p = Path(tdet_raw)
-            if not p.is_file():
+            if not _is_file(p):
                 QMessageBox.warning(
                     self,
                     "Fichier détachés",
@@ -441,7 +465,7 @@ class PathsConfigForm(QWidget):
 
         if arch_raw and not bootstrap:
             p = Path(arch_raw).expanduser()
-            if p.is_file():
+            if _is_file(p):
                 QMessageBox.warning(
                     self,
                     "Archives",
@@ -449,9 +473,9 @@ class PathsConfigForm(QWidget):
                 )
                 return False
 
-        if media_raw and not bootstrap:
+        if media_raw and not bootstrap and media_changed:
             p = Path(media_raw).expanduser()
-            if p.is_file():
+            if _is_file(p):
                 QMessageBox.warning(
                     self,
                     "Médias",
@@ -492,7 +516,7 @@ class PathsConfigForm(QWidget):
         except PermissionError as exc:
             QMessageBox.warning(self, "Droits", str(exc))
             return False
-        if media_raw and not bootstrap:
+        if media_raw and not bootstrap and media_changed:
             from sme_gend.services.personnel_media import personnel_media_root
             from sme_gend.services.shared_media import configure_shared_media
             try:
@@ -530,6 +554,7 @@ class PathsConfigForm(QWidget):
             mysql_user=self._mysql_user.text().strip() or "root",
             mysql_password=self._mysql_password.text(),
         )
+        self._initial_media_path = media_raw
         # This local save is already committed. A blocked/unavailable database
         # must not turn it into a fatal error or invite a duplicate save.
         from sme_gend.services.connection_config_audit import record_connection_config_saved
@@ -709,7 +734,7 @@ class PathsConfigForm(QWidget):
 
     def _on_test_access_odbc(self) -> None:
         db_raw = self._db.text().strip()
-        if not db_raw or not Path(db_raw).is_file():
+        if not db_raw or not _is_file(Path(db_raw)):
             QMessageBox.warning(
                 self,
                 "ODBC Access",
@@ -730,7 +755,7 @@ class PathsConfigForm(QWidget):
                 or not require_permission(self, "workflow.import_archive")):
             return
         db_raw = self._db.text().strip()
-        if not db_raw or not Path(db_raw).is_file():
+        if not db_raw or not _is_file(Path(db_raw)):
             QMessageBox.warning(
                 self,
                 "Import",

@@ -409,6 +409,9 @@ class ShellWindow(QMainWindow):
 
         _add_lazy("Journal d’activité global", ActivityAuditLogView)
 
+        from sme_gend.ui.views.mise_route_view import MiseRouteView
+        _add_lazy("Instance de mise en route", lambda: MiseRouteView(self._personnel.settings))
+
         if self._stack.count() != PAGE_COUNT:
             raise RuntimeError(
                 f"navigation_pages.PAGE_COUNT={PAGE_COUNT} != pile={self._stack.count()} "
@@ -1209,7 +1212,7 @@ class ShellWindow(QMainWindow):
         operational = self._operational_mois()
         if self._consultation_mois and operational and display != operational:
             self._period_month_lbl.setText(
-                f"{_format_mois_fr(display)} (travail : {_format_mois_fr(operational)})"
+                f"Consulté : {_format_mois_fr(display)}\nTravail : {_format_mois_fr(operational)}"
             )
         else:
             self._period_month_lbl.setText(_format_mois_fr(display))
@@ -1787,7 +1790,7 @@ class ShellWindow(QMainWindow):
                 self._period_source_lbl.setStyleSheet(_PERIOD_SOURCE_STYLE_ARCHIVE)
             else:
                 self._period_source_lbl.setText(
-                    f"Historique MySQL · {mois} (carrière en base, sans fichier archive)"
+                    f"Période MySQL · {mois} (sans fichier archive)"
                 )
                 self._period_source_lbl.setStyleSheet(_PERIOD_SOURCE_STYLE_ARCHIVE)
         else:
@@ -1836,7 +1839,14 @@ class ShellWindow(QMainWindow):
         except Exception:
             pass
 
-        all_months: set[str] = set(ws.list_known_months()) | set(tabsme_map.keys()) | fermes_set
+        try:
+            known_months = set(ws.list_mysql_months())
+            from sme_gend.services.sme_month_closure import list_months_from_archives
+            all_months: set[str] = known_months | set(list_months_from_archives()) | set(tabsme_map.keys()) | fermes_set
+        except Exception as exc:
+            QMessageBox.critical(self, "Calendrier indisponible",
+                f"Impossible de lire les périodes MySQL. La liste ne peut pas être vérifiée.\n\n{exc}")
+            return
         if mois_actif:
             ym = canonical_sme_mois_yyyy_mm(mois_actif)
             if ym:
@@ -1857,12 +1867,16 @@ class ShellWindow(QMainWindow):
             arch_hint = f" ({resolved_sme_archives_directory()})"
         except Exception:
             pass
-        known_months = set(ws.list_mysql_months())
+        try:
+            career_counts = ws.month_career_counts()
+        except Exception:
+            career_counts = {}
         op_mois = self._operational_mois()
         info = QLabel(
             "Liste des mois (<code>sme_periode</code> + fichiers <code>sme_archives/</code>). "
             f"<b>Archive disque</b> = copie .mdb{arch_hint}. "
-            "<b>Données MySQL</b> = période en base (import ① requis pour la liste générale).<br><br>"
+            "<b>Effectifs MySQL</b> = nombre de situations de carrière rattachées au mois. "
+            "Une période enregistrée peut être vide ; sa présence ne prouve pas un import d'effectifs.<br><br>"
             f"<b>Mois de travail actuel :</b> {op_mois or '—'}.<br>"
             "Double-clic : <b>consulter</b> un mois sans changer le mois de travail des autres postes. "
             "L'activation est réservée au bouton « Définir comme mois de travail » ; "
@@ -1874,7 +1888,7 @@ class ShellWindow(QMainWindow):
 
         tbl = QTableWidget(len(sorted_months), 5)
         tbl.setHorizontalHeaderLabels(
-            ["Mois", "Statut périodes SME", "Archive disque", "MySQL", "État"]
+            ["Mois", "Statut période", "Archive disque", "Effectifs MySQL", "État"]
         )
         tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -1918,7 +1932,11 @@ class ShellWindow(QMainWindow):
             tbl.setItem(row, 2, QTableWidgetItem(
                 f"✓  {archive.name}" if archive else "—"
             ))
-            tbl.setItem(row, 3, QTableWidgetItem("✓" if in_mysql else "—"))
+            count = career_counts.get(ym)
+            data_label = (f"{count} situation(s)" if count else "Vide") if count is not None else (
+                "Non vérifié" if in_mysql else "—"
+            )
+            tbl.setItem(row, 3, QTableWidgetItem(data_label))
             tbl.setItem(row, 4, QTableWidgetItem(etat))
 
             if row_color:
@@ -1930,6 +1948,12 @@ class ShellWindow(QMainWindow):
                     if item:
                         item.setBackground(row_color)
                         item.setForeground(QColor("#212121"))
+
+        displayed_month = self._display_mois()
+        if displayed_month in sorted_months:
+            selected_row = sorted_months.index(displayed_month)
+            tbl.selectRow(selected_row)
+            tbl.scrollToItem(tbl.item(selected_row, 0))
 
         def _selected_ym() -> str | None:
             rows = tbl.selectionModel().selectedRows()
@@ -2014,7 +2038,14 @@ class ShellWindow(QMainWindow):
         lay.addWidget(bb)
         dlg.exec()
 
-    def refresh_for_month_change(self, *, strict: bool = False, refresh_current: bool = True) -> None:
+    def show_imported_month(self, month: str) -> None:
+        """Select a committed import after updating the operational snapshot."""
+        from sme_gend.services.sme_editing_policy import invalidate_editing_state_cache
+        invalidate_editing_state_cache()
+        self.refresh_for_month_change(display_mois=month)
+
+    def refresh_for_month_change(self, *, strict: bool = False, refresh_current: bool = True,
+                                 display_mois: str | None = None) -> None:
         """
         Rebinde les services sur le mois affiché (consultation ou travail), puis
         rafraîchit le bandeau et marque toutes les vues comme dirty.
@@ -2026,6 +2057,12 @@ class ShellWindow(QMainWindow):
         if op and op != self._last_operational_mois:
             self._consultation_mois = None
         self._last_operational_mois = op
+        if display_mois:
+            from sme_gend.services.sme_month_closure import canonical_sme_mois_yyyy_mm
+            target = canonical_sme_mois_yyyy_mm(display_mois)
+            if not target:
+                raise ValueError("Mois consulté invalide.")
+            self._consultation_mois = None if target == op else target
 
         invalidate_liste_cache()
         mois = self._display_mois()
@@ -2063,8 +2100,8 @@ class ShellWindow(QMainWindow):
         operational = self._operational_mois()
         if self._consultation_mois and operational and display != operational:
             month_txt = (
-                f"{_format_mois_fr(display)} "
-                f"(travail : {_format_mois_fr(operational)})"
+                f"Consulté : {_format_mois_fr(display)}\n"
+                f"Travail : {_format_mois_fr(operational)}"
             )
         else:
             month_txt = _format_mois_fr(display)
@@ -2414,6 +2451,7 @@ class ShellWindow(QMainWindow):
         from sme_gend.ui.views.stages_view import StagesView as _StagesView
         from sme_gend.ui.views.missions_view import MissionsView as _MissionsView
         from sme_gend.ui.views.desertion_view import DesertionView as _DesertionView
+        from sme_gend.ui.views.mise_route_view import MiseRouteView as _MiseRouteView
         from sme_gend.ui.views.conges_view import CongesView as _CongesView
         from sme_gend.ui.views.home_view import HomeView
         from sme_gend.ui.views.cycle_archives_view import CycleArchivesView
@@ -2458,7 +2496,7 @@ class ShellWindow(QMainWindow):
             w.apply_runtime_settings(s)
         elif isinstance(w, _MissionsView):
             w.apply_runtime_settings(s)
-        elif isinstance(w, _DesertionView):
+        elif isinstance(w, (_DesertionView, _MiseRouteView)):
             w.apply_runtime_settings(s)
         elif isinstance(w, _CongesView):
             w.apply_runtime_settings(s)

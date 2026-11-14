@@ -1,7 +1,8 @@
-"""The rubric preview reads references only and preserves configured ordering."""
+"""The rubric preview reads references and a monthly aggregate count."""
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from sme_gend.config.settings import Settings
 from sme_gend.models.liste_layout import ListeLayoutConfig, SectionBlock
@@ -14,7 +15,7 @@ def snapshot(sections, **kwargs):
         Settings(database_path=Path('unused'), mysql_view_mois='2026-11'),
         (), '2026-11', ListeLayoutConfig(sections=sections),
         kwargs.get('structures', [StructureRow('DPF', 'Personnel', 1)]), [],
-        kwargs.get('subdivisions', {}))
+        kwargs.get('subdivisions', {}), kwargs.get('total_presents'))
 
 
 def test_capture_loads_only_reference_data_in_one_snapshot(monkeypatch):
@@ -60,6 +61,10 @@ def test_capture_loads_only_reference_data_in_one_snapshot(monkeypatch):
     monkeypatch.setattr(outline, 'mysql_read_snapshot', read_snapshot)
     monkeypatch.setattr(outline, 'StructureRepository', lambda pinned: SimpleNamespace(fetch_all=structures))
     monkeypatch.setattr(outline, 'SubdivisionRepository', lambda pinned: SimpleNamespace(fetch_flat_hierarchy=flat))
+    def count(mode, *, mois_ym):
+        assert active and mode == 'present_strict' and mois_ym == '2026-11'
+        return 42
+    monkeypatch.setattr(outline, 'ListeGeneraleRepository', lambda pinned: SimpleNamespace(count_for_presence_mode=count))
     progress = []
     result = outline.capture_outline(service, on_progress=progress.append)
     assert calls == ['layout', 'structures', 'flat', 'subdivisions']
@@ -68,6 +73,42 @@ def test_capture_loads_only_reference_data_in_one_snapshot(monkeypatch):
     layout.sections[0].subdivision_order.append('LATER CHANGE')
     assert result.layout.sections[0].subdivision_order == ['Explicit B', 'Explicit A']
     assert not active
+    assert result.total_presents == 42
+
+
+def test_outline_hides_detached_without_modifying_layout_and_keeps_month_total_when_filtered():
+    sections = [SectionBlock('one', 0, 'DPF'), SectionBlock('det', 1, 'DETACHE'),
+                SectionBlock('alias', 2, 'OTHER', title_main_override='Liste des DÉTACHÉS')]
+    result = snapshot(sections, total_presents=1234)
+    html = outline.render_outline(result)
+    assert "section:det'" not in html and "section:alias'" not in html
+    assert 'DETACHE' not in html and 'DÉTACHÉS' not in html
+    assert 'Total des présents du mois : 1 234' in html
+    assert 'Total des présents du mois : 1 234' in outline.render_outline(result, 'unknown')
+    assert len(result.layout.sections) == 3
+    empty = snapshot([], total_presents=0)
+    assert 'Total des présents du mois : 0' in outline.render_outline(empty)
+
+
+def test_presence_total_uses_the_same_monthly_join_and_strict_filter_without_loading_agents(monkeypatch):
+    from sme_gend.repositories import mysql_agent_repository as repo_module
+    repository = object.__new__(repo_module.MySQLAgentRepository)
+    repository._settings = object()
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (42,)
+    repository._connect = MagicMock()
+    repository._connect.return_value.__enter__.return_value = connection
+    def monthly_join(month, *, settings, cursor):
+        assert month == '2026-11' and settings is repository._settings
+        return 'JOIN carriere_situation c ON c.agent_id = a.id AND c.mois = %s', (month,)
+    monkeypatch.setattr(repo_module, '_carriere_join_sql', monthly_join)
+    assert repository.count_for_presence_mode('present_strict', mois_ym='2026-11') == 42
+    sql, params = cursor.execute.call_args.args
+    expected, _ = repo_module._padmin_where_clause('present_strict')
+    assert sql.startswith('SELECT COUNT(*)') and sql.endswith('WHERE ' + expected)
+    assert params == ('2026-11',)
+    cursor.fetchall.assert_not_called()
 
 
 def test_outline_preserves_order_titles_and_escapes_rubric_links():
@@ -91,7 +132,7 @@ def test_outline_searches_rubrics_with_accents_without_personnel():
     filtered = outline.render_outline(result, 'equipe speciale')
     assert 'Équipe spéciale' in filtered and 'Autre rubrique' not in filtered
     assert 'PERSONNEL' in filtered
-    assert 'Aucune rubrique correspondante' in outline.render_outline(result, 'UNKNOWN')
+    assert 'Aucune rubrique ne correspond au filtre' in outline.render_outline(result, 'UNKNOWN')
 
 
 def test_unreferenced_structures_are_visible_as_a_layout_warning():

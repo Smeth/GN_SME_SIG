@@ -195,14 +195,17 @@ def _build(settings, source, target, options, state):
         elif conge_type:
             candidates = [r for r in selected['agent_conge'] if r['agent_id'] == aid and r.get('type_conge_code') == conge_type]
         present = bool(ref.get('compte_comme_present')) or _norm(position) in {'present', 'presents'}
-        if not present and not candidates:
-            row['position_admin_id'] = None
-            row['position_admin_libelle'] = 'À vérifier'
+        # La position source est TOUJOURS conservée : aucun libellé hors référentiel
+        # (« À vérifier ») n'est écrit. Détaché, Punis, Déserteur, Inst Mise Route… n'ont
+        # pas de fiche d'activité et ne sont donc jamais signalés. Seules les positions
+        # d'activité (mission, maladie, stage, congé) sans fiche reprise sont listées.
+        if not present and (kind or conge_type) and not candidates:
             review.append((aid, agents.get(aid, {}).get('noms', str(aid)), position or 'non renseignée'))
     if not eligible and state['source']['carriere_situation']:
         conflicts.append('Aucun agent à reprendre après exclusion des départs et pertes.')
     if review:
-        warnings.append(f'{len(review)} position(s) seront marquées « À vérifier » : aucune activité sélectionnée ne justifie leur maintien.')
+        warnings.append(f'{len(review)} agent(s) en activité sans fiche reprise : position conservée, '
+                        'à vérifier dans le mois cible.')
     if unknown_end:
         warnings.append(f'{unknown_end} activité(s) sans date de fin seront reprises, à confirmer dans le mois cible.')
     warnings.append('Les activités terminées avant le mois cible, gains/pertes, sanctions, tâches et alertes ne sont pas recopiés.')

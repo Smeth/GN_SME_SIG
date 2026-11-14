@@ -85,3 +85,34 @@ def test_form_accepts_already_saved_profile_when_central_audit_unavailable(monke
     assert PathsConfigForm.try_save(form, confirm=False) is True
     assert save.call_args.kwargs['mysql_password'] == 'secret'
     audit.assert_called_once_with(settings)
+
+
+def test_saving_connection_does_not_reopen_unchanged_unavailable_media_share(monkeypatch):
+    from sme_gend.ui.paths_config_form import PathsConfigForm
+
+    media_path = r"\\192.168.0.8\folder_sme\AGENT_DATA\Nouveau dossier"
+    form = Mock()
+    form._bootstrap_configuration = False
+    for field in ('_db', '_tpl', '_tnum', '_tdet', '_arch'):
+        getattr(form, field).text.return_value = ''
+    form._media.text.return_value = media_path
+    form._initial_media_path = media_path
+    form._mysql_host.text.return_value = '127.0.0.1'
+    form._mysql_database.text.return_value = 'smegend'
+    form._mysql_user.text.return_value = 'gend'
+    form._mysql_password.text.return_value = 'secret'
+    form._validated_mysql_port.return_value = 3306
+    form._chk_startup.isEnabled.return_value = False
+    settings = object()
+    form._build_mysql_settings.return_value = settings
+
+    monkeypatch.setattr('sme_gend.ui.paths_config_form._assert_configuration_access', lambda **_kwargs: False)
+    monkeypatch.setattr('sme_gend.repositories.mysql_connection.MySQLConnection.test_connection',
+                        lambda _self: (True, 'ok'))
+    monkeypatch.setattr('sme_gend.ui.paths_config_form.save_user_paths', Mock())
+    monkeypatch.setattr('sme_gend.services.connection_config_audit.record_connection_config_saved',
+                        lambda _settings: '')
+    monkeypatch.setattr('sme_gend.services.shared_media.configure_shared_media',
+                        Mock(side_effect=AssertionError('unchanged media share must not be accessed')))
+
+    assert PathsConfigForm.try_save(form, confirm=False) is True

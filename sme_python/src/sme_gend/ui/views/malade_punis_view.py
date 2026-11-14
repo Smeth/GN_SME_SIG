@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from pathlib import Path
 
@@ -59,6 +60,13 @@ _MOIS_FR = (
     "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
 )
 
+_PUNIS_HEADERS = (
+    "✓", "Nom", "Grade", "Structure", "Padmin actuel",
+    "Lieu de détention", "Peine", "Motif", "Id liste",
+)
+_PUNIS_COL_MOTIF = _PUNIS_HEADERS.index("Motif")
+_PUNIS_COL_ID = _PUNIS_HEADERS.index("Id liste")
+
 
 def _parse_ym(ym: str) -> tuple[int, int] | None:
     try:
@@ -84,17 +92,20 @@ def _is_punis_row(r: ListeGeneraleRow) -> bool:
     return p == PADMIN_PUNIS.casefold() or p == PADMIN_PRISON_MA.casefold()
 
 
-# Libellés exacts stockés en base (alignés numerique_padmin + positions courantes).
-_PADMIN_CHOICES: tuple[str, ...] = (
+_log = logging.getLogger(__name__)
+
+# Repli uniquement si le référentiel (ref_position_admin) est illisible : libellés
+# exacts de la base Access d'origine. La source normale est le référentiel, pour ne
+# jamais proposer une position absente de la base (« Prison MA », « CongéExp »…) ni
+# une graphie différente (« Stage interne » au lieu de « StageInterne »).
+_PADMIN_FALLBACK_CHOICES: tuple[str, ...] = (
     "Présent",
-    "Stage interne",
+    "StageInterne",
     "Malade",
     "Punis",
-    "Prison MA",
     "Détaché",
     "Mission",
     "CongéAdmin",
-    "CongéExp",
     "StageLocal",
     "StageEx",
     "Déserteur",
@@ -143,6 +154,7 @@ class MaladePunisView(QWidget):
         self._malade_checked: set[str] = set()
         self._punis_checked: set[str] = set()
         self._punis_rows_all: list[ListeGeneraleRow] = []
+        self._punis_details: dict = {}
         self._malade_rows: list[ListeGeneraleRow] = []
         self._punis_rows: list[ListeGeneraleRow] = []
         self._grade_sort: GradeSortHelper | None = None
@@ -231,10 +243,12 @@ class MaladePunisView(QWidget):
         self._btn_m_del.setToolTip("Supprime la fiche maladie de la ligne sélectionnée.")
         self._btn_m_del.clicked.connect(self._delete_malade_fiche)
 
-        self._btn_m_bulk_del = QPushButton("Supprimer les fiches cochées")
+        self._btn_m_bulk_del = QPushButton("Supprimer les fiches sélectionnées")
         self._btn_m_bulk_del.setEnabled(False)
-        self._btn_m_bulk_del.setToolTip("Supprime toutes les fiches maladie cochées dans le tableau.")
-        self._btn_m_bulk_del.clicked.connect(self._delete_checked_malade_fiches)
+        self._btn_m_bulk_del.setToolTip(
+            "Supprime les fiches maladie cochées ou les lignes sélectionnées."
+        )
+        self._btn_m_bulk_del.clicked.connect(self._delete_selected_malade_fiches)
 
         self._btn_m_refresh = QPushButton("Rafraîchir")
         self._btn_m_refresh.setToolTip("Recharger les listes depuis la base.")
@@ -262,8 +276,11 @@ class MaladePunisView(QWidget):
         self._btn_m_select_all.setToolTip("Cocher toutes les lignes malades affichées.")
         self._btn_m_select_all.clicked.connect(self._toggle_malade_select_all)
 
+        from sme_gend.ui.structure_filter import make_structure_filter
+        self._filter_structure_malade = make_structure_filter(lambda *_: self._apply_malade_search())
         tb.addWidget(QLabel("Rechercher"))
         tb.addWidget(self._search_malade)
+        tb.addWidget(self._filter_structure_malade)
         tb.addWidget(self._chk_malade_history)
         tb.addWidget(self._lbl_malade_checked)
         tb.addWidget(self._btn_m_select_all)
@@ -298,7 +315,7 @@ class MaladePunisView(QWidget):
         for col in (2, 3, 4, 6, 7):
             hh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self._tbl_malade.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._tbl_malade.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._tbl_malade.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._tbl_malade.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._tbl_malade.setAlternatingRowColors(True)
         self._tbl_malade.verticalHeader().setVisible(False)
@@ -374,8 +391,7 @@ class MaladePunisView(QWidget):
         self._combo_new_padmin = QComboBox()
         self._combo_new_padmin.setObjectName("gainPertePeriodCombo")
         self._combo_new_padmin.setMinimumWidth(140)
-        for lab in _PADMIN_CHOICES:
-            self._combo_new_padmin.addItem(lab)
+        self._fill_padmin_choices()
 
         self._btn_p_apply = QPushButton("Appliquer la position (cochés)")
         self._btn_p_apply.setObjectName("gainPerteBtnPrimary")
@@ -396,8 +412,11 @@ class MaladePunisView(QWidget):
         self._btn_p_export = QPushButton("Exporter…")
         self._btn_p_export.clicked.connect(self._on_export_punis)
 
+        from sme_gend.ui.structure_filter import make_structure_filter
+        self._filter_structure_punis = make_structure_filter(lambda *_: self._apply_punis_search())
         tb.addWidget(QLabel("Rechercher"))
         tb.addWidget(self._search_punis)
+        tb.addWidget(self._filter_structure_punis)
         tb.addWidget(self._lbl_punis_checked)
         tb.addWidget(self._btn_p_select_all)
         tb.addWidget(self._combo_new_padmin)
@@ -412,27 +431,16 @@ class MaladePunisView(QWidget):
 
         self._tbl_punis = QTableWidget()
         self._tbl_punis.setObjectName("gainPerteTable")
-        self._tbl_punis.setColumnCount(7)
-        self._tbl_punis.setHorizontalHeaderLabels(
-            [
-                "✓",
-                "Nom",
-                "Grade",
-                "Structure",
-                "Padmin actuel",
-                "Motif",
-                "Id liste",
-            ]
-        )
+        self._tbl_punis.setColumnCount(len(_PUNIS_HEADERS))
+        self._tbl_punis.setHorizontalHeaderLabels(list(_PUNIS_HEADERS))
         h2 = self._tbl_punis.horizontalHeader()
         h2.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         h2.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        h2.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        h2.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        h2.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        h2.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        for column in (2, 3, 4, 5, 6, _PUNIS_COL_ID):
+            h2.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        h2.setSectionResizeMode(_PUNIS_COL_MOTIF, QHeaderView.ResizeMode.Stretch)
         self._tbl_punis.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._tbl_punis.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._tbl_punis.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._tbl_punis.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._tbl_punis.setAlternatingRowColors(True)
         self._tbl_punis.verticalHeader().setVisible(False)
@@ -448,38 +456,75 @@ class MaladePunisView(QWidget):
 
         self._form_punis_box = QGroupBox("Fiche punition & détention")
         self._form_punis_box.setObjectName("limiteAgeDetailGroup")
-        self._form_punis_box.setMaximumWidth(280)
-        pfl = QFormLayout(self._form_punis_box)
+        self._form_punis_box.setMinimumWidth(300)
+        self._form_punis_box.setMaximumWidth(380)
+        box = QVBoxLayout(self._form_punis_box)
+        box.setContentsMargins(12, 14, 12, 12)
+        box.setSpacing(10)
+
+        # Identité de la ligne : compacte, en tête de fiche.
         self._lbl_punis_selection = QLabel("Aucune ligne sélectionnée")
         self._lbl_punis_selection.setObjectName("gainPerteCount")
         self._lbl_punis_selection.setWordWrap(True)
-        pfl.addRow("Agent :", self._lbl_punis_selection)
+        bold = self._lbl_punis_selection.font()
+        bold.setBold(True)
+        self._lbl_punis_selection.setFont(bold)
+        box.addWidget(self._lbl_punis_selection)
+        ident = QFormLayout()
+        ident.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        ident.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        ident.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        ident.setHorizontalSpacing(8)
+        ident.setVerticalSpacing(4)
         self._lbl_punis_grade = QLabel("—")
         self._lbl_punis_structure = QLabel("—")
         self._lbl_punis_structure.setWordWrap(True)
         self._lbl_punis_padmin = QLabel("—")
-        pfl.addRow("Grade :", self._lbl_punis_grade)
-        pfl.addRow("Structure :", self._lbl_punis_structure)
-        pfl.addRow("Padmin :", self._lbl_punis_padmin)
+        ident.addRow("Grade :", self._lbl_punis_grade)
+        ident.addRow("Structure :", self._lbl_punis_structure)
+        ident.addRow("Position :", self._lbl_punis_padmin)
+        box.addLayout(ident)
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setFrameShadow(QFrame.Shadow.Sunken)
+        box.addWidget(sep)
+
+        # Champs de la fiche (Access TabPunition : LieuDeten, Peine, motif).
+        fields = QFormLayout()
+        fields.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        fields.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        fields.setVerticalSpacing(8)
+        self._p_lieu = QLineEdit()
+        self._p_lieu.setMaxLength(256)
+        self._p_lieu.setPlaceholderText("Ex. : Prison militaire, salle d'arrêt…")
+        self._p_peine = QLineEdit()
+        self._p_peine.setMaxLength(256)
+        self._p_peine.setPlaceholderText("Ex. : 30 jours d'arrêt")
         self._p_motif = QTextEdit()
+        self._p_motif.setAcceptRichText(False)
         self._p_motif.setPlaceholderText("Motif de la punition ou de la mesure disciplinaire…")
-        self._p_motif.setMaximumHeight(88)
-        self._p_motif.setToolTip(
-            "Enregistré dans le champ « Observations » de la fiche agent (liste générale). "
-            "Utilisé aussi comme motif d'audit lors d'un changement de position."
-        )
-        pfl.addRow("Motif :", self._p_motif)
-        self._btn_p_save = QPushButton("Enregistrer le motif")
+        self._p_motif.setMinimumHeight(90)
+        self._p_motif.setMaximumHeight(140)
+        self._p_motif.setToolTip("Sert aussi de motif d'audit lors d'un changement de position.")
+        fields.addRow("Lieu de détention :", self._p_lieu)
+        fields.addRow("Peine :", self._p_peine)
+        fields.addRow("Motif :", self._p_motif)
+        box.addLayout(fields)
+
+        self._btn_p_save = QPushButton("Enregistrer la fiche")
         self._btn_p_save.setObjectName("gainPerteBtnPrimary")
         self._btn_p_save.setToolTip(
-            "Enregistre le motif pour la ligne sélectionnée (une seule à la fois)."
+            "Enregistre le lieu de détention, la peine et le motif de la ligne sélectionnée "
+            "(une seule à la fois), pour le mois consulté."
         )
-        self._btn_p_save.clicked.connect(self._save_punis_motif)
-        pfl.addRow("", self._btn_p_save)
+        self._btn_p_save.clicked.connect(self._save_punis_fiche)
+        box.addWidget(self._btn_p_save)
+        box.addStretch(1)
         split.addWidget(self._form_punis_box)
         split.setStretchFactor(0, 5)
         split.setStretchFactor(1, 1)
-        split.setSizes([820, 280])
+        split.setSizes([800, 340])
         lay.addWidget(split, stretch=1)
         return w
 
@@ -488,7 +533,8 @@ class MaladePunisView(QWidget):
         sync_check_all(self._btn_p_select_all, (r.id for r in self._punis_rows if r.id), self._punis_checked)
         n = len(self._punis_checked)
         self._lbl_punis_checked.setText(
-            f"{n} coché(s) · {len(self._punis_rows)} affiché(s)"
+            f"{n} coché(s) · {len(self._tbl_punis.selectionModel().selectedRows())} "
+            f"sélectionné(s) · {len(self._punis_rows)} affiché(s)"
         )
         has_targets = bool(self._punis_target_ids())
         if hasattr(self, "_btn_p_apply"):
@@ -497,7 +543,7 @@ class MaladePunisView(QWidget):
             self._btn_p_reset.setEnabled(self._can_edit and has_targets)
 
     def _punis_id_from_row(self, row_index: int) -> str | None:
-        item = self._tbl_punis.item(row_index, 6)
+        item = self._tbl_punis.item(row_index, _PUNIS_COL_ID)
         if item is None:
             return None
         rid = item.data(Qt.ItemDataRole.UserRole)
@@ -537,6 +583,17 @@ class MaladePunisView(QWidget):
             self._punis_checked |= ids
         self._fill_punis_table()
 
+    def _malade_target_keys(self) -> list[str]:
+        if self._malade_checked:
+            return sorted(self._malade_checked)
+        keys: list[str] = []
+        for selected in self._tbl_malade.selectionModel().selectedRows():
+            item = self._tbl_malade.item(selected.row(), 0)
+            key = item.data(Qt.ItemDataRole.UserRole) if item else None
+            if key:
+                keys.append(str(key))
+        return keys
+
     def _on_punis_item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() != 0:
             return
@@ -554,7 +611,15 @@ class MaladePunisView(QWidget):
         self._lbl_punis_grade.setText("—")
         self._lbl_punis_structure.setText("—")
         self._lbl_punis_padmin.setText("—")
+        self._p_lieu.clear()
+        self._p_peine.clear()
         self._p_motif.clear()
+
+    def _punis_detail(self, row: ListeGeneraleRow):
+        from sme_gend.models.numerique_satellite import PunitionDetail
+
+        detail = self._punis_details.get(str(row.id or ""))
+        return detail if detail is not None else PunitionDetail(None, row.obs or None, None)
 
     def _primary_punis_row_id(self) -> str | None:
         sel = self._tbl_punis.selectionModel().selectedRows()
@@ -575,25 +640,31 @@ class MaladePunisView(QWidget):
         sel = self._tbl_punis.selectionModel().selectedRows()
         if not sel:
             self._clear_punis_form()
+            self._btn_p_save.setEnabled(False)
+            self._update_punis_checked_label()
             return
         if len(sel) > 1:
+            self._clear_punis_form()
             self._lbl_punis_selection.setText(f"{len(sel)} lignes sélectionnées")
-            self._lbl_punis_grade.setText("—")
-            self._lbl_punis_structure.setText("—")
-            self._lbl_punis_padmin.setText("—")
-            self._p_motif.clear()
             self._btn_p_save.setEnabled(False)
+            self._update_punis_checked_label()
             return
         row = self._current_punis_row()
         if row is None:
             self._clear_punis_form()
+            self._btn_p_save.setEnabled(False)
+            self._update_punis_checked_label()
             return
         self._lbl_punis_selection.setText(row.noms or row.id or "—")
         self._lbl_punis_grade.setText(self._ensure_grade_sort().display_label(row.grade) or "—")
         self._lbl_punis_structure.setText(row.structure or "—")
         self._lbl_punis_padmin.setText(row.position_admin or "—")
-        self._p_motif.setPlainText(row.obs or "")
+        detail = self._punis_detail(row)
+        self._p_lieu.setText(detail.lieu_detention or "")
+        self._p_peine.setText(detail.peine or "")
+        self._p_motif.setPlainText(detail.motif or "")
         self._btn_p_save.setEnabled(self._can_edit)
+        self._update_punis_checked_label()
 
     def _period_label(self) -> str:
         if self._view_mois:
@@ -667,8 +738,27 @@ class MaladePunisView(QWidget):
         if self._view_data.needs_load():
             self._reload_lists_async()
 
+    def _fill_padmin_choices(self) -> None:
+        """Positions proposées = référentiel ref_position_admin (même source que la fiche personnel)."""
+        try:
+            from sme_gend.services.referentiel_service import ReferentielService
+
+            labels = ReferentielService(self._settings).position_admin_choices()
+        except Exception:
+            _log.warning("Référentiel des positions illisible : liste de repli utilisée.", exc_info=True)
+            labels = []
+        current = self._combo_new_padmin.currentText()
+        self._combo_new_padmin.blockSignals(True)
+        self._combo_new_padmin.clear()
+        self._combo_new_padmin.addItems(labels or list(_PADMIN_FALLBACK_CHOICES))
+        idx = self._combo_new_padmin.findText(current)
+        if idx >= 0:
+            self._combo_new_padmin.setCurrentIndex(idx)
+        self._combo_new_padmin.blockSignals(False)
+
     def apply_runtime_settings(self, settings: Settings) -> None:
         self._settings = settings
+        self._fill_padmin_choices()
         self._view_mois = None
         self._rebind_repositories()
         self._grade_sort = None
@@ -772,19 +862,21 @@ class MaladePunisView(QWidget):
         def work():
             rows = liste.fetch_all()
             malade_details = sat.load_malades()
+            punitions = sat.load_punitions(r.id for r in rows if _is_punis_row(r))
             try:
                 from sme_gend.config.liste_generale_scope import list_available_export_mois
 
                 catalog = list_available_export_mois(base_settings)
             except Exception:
                 catalog = []
-            return rows, malade_details, catalog
+            return rows, malade_details, punitions, catalog
 
         def done(result: tuple) -> None:
-            rows, malade_details, catalog = result
+            rows, malade_details, punitions, catalog = result
             self._mois_catalog = catalog
             self._rebuild_period_combos()
             self._malade_details = malade_details
+            self._punis_details = punitions
             self._malade_rows_all = [r for r in rows if _is_malade_row(r)]
             self._punis_rows_all = [r for r in rows if _is_punis_row(r)]
             # Personnes ayant une fiche maladie enregistrée (agent_malade) mais dont
@@ -823,9 +915,14 @@ class MaladePunisView(QWidget):
             self._lock_banner.show()
         else:
             self._lock_banner.hide()
-        self._btn_m_save.setEnabled(can_edit)
-        self._btn_m_del.setEnabled(can_edit)
-        self._btn_m_bulk_del.setEnabled(can_edit and bool(self._malade_checked))
+        single_malade = (
+            len(self._tbl_malade.selectionModel().selectedRows()) == 1
+            if hasattr(self, "_tbl_malade")
+            else False
+        )
+        self._btn_m_save.setEnabled(can_edit and single_malade)
+        self._btn_m_del.setEnabled(can_edit and single_malade)
+        self._btn_m_bulk_del.setEnabled(can_edit and bool(self._malade_target_keys()))
         if hasattr(self, "_lbl_punis_checked"):
             self._update_punis_checked_label()
         if hasattr(self, "_btn_p_save"):
@@ -865,17 +962,24 @@ class MaladePunisView(QWidget):
         base = self._malade_rows_all
         if getattr(self, "_chk_malade_history", None) is not None and self._chk_malade_history.isChecked():
             base = base + self._malade_rows_history_extra
+        from sme_gend.ui.structure_filter import refresh_structure_filter, structure_matches
+        structure = refresh_structure_filter(self._filter_structure_malade, (r.structure for r in base))
         self._malade_rows = [
             r
             for r in base
             if row_matches_malade_search(r, q, self._malade_detail_for_row(r))
+            and structure_matches(r.structure, structure)
         ]
         self._fill_malade_table()
         self._update_summary()
 
     def _apply_punis_search(self) -> None:
         q = self._search_punis.text()
-        self._punis_rows = [r for r in self._punis_rows_all if row_matches_search(r, q)]
+        from sme_gend.ui.structure_filter import refresh_structure_filter, structure_matches
+        structure = refresh_structure_filter(self._filter_structure_punis,
+                                             (r.structure for r in self._punis_rows_all))
+        self._punis_rows = [r for r in self._punis_rows_all
+                            if row_matches_search(r, q) and structure_matches(r.structure, structure)]
         self._fill_punis_table()
         self._update_summary()
 
@@ -941,9 +1045,10 @@ class MaladePunisView(QWidget):
         sync_check_all(self._btn_m_select_all, (r.satellite_join_key() for r in self._malade_rows if r.satellite_join_key()), self._malade_checked)
         n = len(self._malade_checked)
         self._lbl_malade_checked.setText(
-            f"{n} coché(s) · {len(self._malade_rows)} affiché(s)"
+            f"{n} coché(s) · {len(self._tbl_malade.selectionModel().selectedRows())} "
+            f"sélectionné(s) · {len(self._malade_rows)} affiché(s)"
         )
-        self._btn_m_bulk_del.setEnabled(self._can_edit and n > 0)
+        self._btn_m_bulk_del.setEnabled(self._can_edit and bool(self._malade_target_keys()))
 
     def _reload_punis(self) -> None:
         if not self._confirm_discard_malade_form():
@@ -976,12 +1081,15 @@ class MaladePunisView(QWidget):
                 Qt.CheckState.Checked if rid in self._punis_checked else Qt.CheckState.Unchecked
             )
             self._tbl_punis.setItem(i, 0, chk)
+            detail = self._punis_detail(r)
             for column, text in (
                 (1, r.noms or ""),
                 (2, r.grade or ""),
                 (3, r.structure or ""),
                 (4, r.position_admin or ""),
-                (5, r.obs or ""),
+                (5, detail.lieu_detention or ""),
+                (6, detail.peine or ""),
+                (_PUNIS_COL_MOTIF, detail.motif or ""),
             ):
                 cell = (
                     GradeSortTableWidgetItem(text, grade_helper)
@@ -993,7 +1101,7 @@ class MaladePunisView(QWidget):
             id_item = QTableWidgetItem(rid)
             id_item.setData(Qt.ItemDataRole.UserRole, rid)
             id_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            self._tbl_punis.setItem(i, 6, id_item)
+            self._tbl_punis.setItem(i, _PUNIS_COL_ID, id_item)
         self._tbl_punis.blockSignals(False)
         self._tbl_punis.setSortingEnabled(True)
         self._on_punis_select()
@@ -1002,50 +1110,47 @@ class MaladePunisView(QWidget):
     def _punis_edit_motif(self) -> str:
         return self._p_motif.toPlainText().strip()
 
-    def _save_punis_motif(self) -> None:
-        if not self._check_can_edit(action="de modifier le motif de punition"):
+    def _save_punis_fiche(self) -> None:
+        from sme_gend.models.numerique_satellite import PunitionDetail
+
+        if not self._check_can_edit(action="de modifier la fiche punition"):
             return
         row = self._current_punis_row()
-        if row is None:
+        if row is None or not row.id:
             QMessageBox.information(
-                self, "Punis", "Sélectionnez une seule ligne pour enregistrer le motif."
+                self, "Punis", "Sélectionnez une seule ligne pour enregistrer la fiche."
             )
             return
-        motif = self._punis_edit_motif() or None
-        updated = replace(row, obs=motif)
-        if updated.obs == row.obs:
+        before = self._punis_detail(row)
+        after = PunitionDetail(
+            self._p_lieu.text().strip() or None,
+            self._punis_edit_motif() or None,
+            self._p_peine.text().strip() or None,
+        )
+        if after == before:
             QMessageBox.information(self, "Punis", "Aucune modification à enregistrer.")
             return
         label = row.noms or row.id or "?"
         if not confirm_yes_no(
             self,
-            "Enregistrer le motif",
-            f"Enregistrer le motif pour :\n{label} ?",
+            "Enregistrer la fiche",
+            f"Enregistrer la fiche punition / détention de :\n{label} ?",
             default_no=True,
         ):
             return
-        from sme_gend.services.personnel_service import PersonnelService
-
-        personnel = PersonnelService(self._scoped_settings)
-        audit_motif = motif or "Mise à jour motif punition / détention"
         try:
-            personnel.update_personnel(row, updated, edit_motif=audit_motif)
+            saved = self._sat.save_punition(row.id, after, expected=before)
         except Exception as exc:
             QMessageBox.critical(self, "Punis", str(exc))
             return
-        for i, cached in enumerate(self._punis_rows):
-            if cached.id == row.id:
-                self._punis_rows[i] = updated
-                break
-        for i, cached in enumerate(self._punis_rows_all):
-            if cached.id == row.id:
-                self._punis_rows_all[i] = updated
-                break
+        # Référence = fiche telle qu'enregistrée (normalisée par la base).
+        self._punis_details[str(row.id)] = saved if saved is not None else after
+        selected = self._tbl_punis.selectionModel().selectedRows()
+        selected_row = selected[0].row() if selected else None
         self._fill_punis_table()
-        rows = self._tbl_punis.selectionModel().selectedRows()
-        if rows:
-            self._tbl_punis.selectRow(rows[0].row())
-        QMessageBox.information(self, "Punis", "Motif enregistré.")
+        if selected_row is not None:
+            self._tbl_punis.selectRow(selected_row)
+        QMessageBox.information(self, "Punis", "Fiche enregistrée.")
 
     def _clear_malade_form(self) -> None:
         self._m_date.set_empty()
@@ -1098,7 +1203,7 @@ class MaladePunisView(QWidget):
         correspond plus à celui de ``_malade_rows`` dès qu'un tri est appliqué.
         """
         rows = self._tbl_malade.selectionModel().selectedRows()
-        if not rows:
+        if len(rows) != 1:
             return None
         item = self._tbl_malade.item(rows[0].row(), 0)
         if item is None:
@@ -1106,9 +1211,20 @@ class MaladePunisView(QWidget):
         return item.data(Qt.ItemDataRole.UserRole)
 
     def _on_malade_select(self) -> None:
+        rows = self._tbl_malade.selectionModel().selectedRows()
+        if len(rows) > 1:
+            self._clear_malade_form()
+            self._lbl_malade_selection.setText(f"{len(rows)} lignes sélectionnées")
+            self._btn_m_save.setEnabled(False)
+            self._btn_m_del.setEnabled(False)
+            self._update_malade_checked_label()
+            return
         key = self._selected_malade_key()
         if not key:
             self._clear_malade_form()
+            self._btn_m_save.setEnabled(False)
+            self._btn_m_del.setEnabled(False)
+            self._update_malade_checked_label()
             return
         row = self._current_malade_row()
         if row and (row.noms or row.id):
@@ -1125,6 +1241,9 @@ class MaladePunisView(QWidget):
         self._m_date.set_from_text(m.date_constat or "" if m else "")
         self._m_path.setText(m.pathologie or "" if m else "")
         self._m_obs.setText(m.obs or "" if m else "")
+        self._btn_m_save.setEnabled(self._can_edit)
+        self._btn_m_del.setEnabled(self._can_edit)
+        self._update_malade_checked_label()
 
     def _edit_malade_from_table(self, item: QTableWidgetItem) -> None:
         if item is None:
@@ -1266,17 +1385,17 @@ class MaladePunisView(QWidget):
         self._clear_malade_form()
         self._on_malade_select()
 
-    def _delete_checked_malade_fiches(self) -> None:
+    def _delete_selected_malade_fiches(self) -> None:
         if not self._check_can_edit(action="de supprimer des fiches maladie"):
             return
-        keys = sorted(self._malade_checked)
+        keys = self._malade_target_keys()
         if not keys:
             return
         snapshots = dict(self._malade_details)
         if not confirm_yes_no(
             self,
             "Supprimer",
-            f"Supprimer {len(keys)} fiche(s) maladie cochée(s) ?",
+            f"Supprimer {len(keys)} fiche(s) maladie sélectionnée(s) ?",
             default_no=True,
         ):
             return
@@ -1375,10 +1494,8 @@ class MaladePunisView(QWidget):
                 errs.append(pid or "?")
                 continue
             try:
-                obs = cur.obs
-                if len(selected_ids) == 1 and motif_audit:
-                    obs = motif_audit
-                updated = replace(cur, position_admin=new_p, obs=obs)
+                # Le motif de la fiche sert de motif d'audit ; il n'écrase plus « Obs ».
+                updated = replace(cur, position_admin=new_p)
                 write_position = (lambda: shared_write(updated)) if callable(shared_write) else prepare_position_change(
                     self, self._scoped_settings, updated, old_padmin=cur.position_admin, new_padmin=new_p,
                 )
@@ -1482,7 +1599,10 @@ class MaladePunisView(QWidget):
         if not confirm_overwrite_file(self, dest):
             return
         try:
-            export_punis_workbook(Path(dest), rows=rows, settings=settings)
+            export_punis_workbook(
+                Path(dest), rows=rows, settings=settings,
+                details={str(r.id): self._punis_detail(r) for r in rows},
+            )
         except Exception as exc:
             QMessageBox.critical(self, "Export", f"Export impossible :\n{exc}")
             return

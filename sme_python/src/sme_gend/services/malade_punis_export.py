@@ -74,25 +74,32 @@ def export_malades_workbook(
 
 
 @tracked_export
-def export_punis_workbook(dest: Path, *, rows: list[ListeGeneraleRow], grades=None, settings=None) -> None:
+def export_punis_workbook(dest: Path, *, rows: list[ListeGeneraleRow], grades=None, settings=None,
+                          details=None) -> None:
+    """``details`` : {id ligne carrière: PunitionDetail} (lieu de détention, motif, peine)."""
+    details = details or {}
     wb = Workbook()
     ws = wb.active
     ws.title = "Punis"
     write_literal_cell_value(ws, 1, 1, "Punis & détention")
     writable_cell(ws, 1, 1).font = Font(bold=True)
 
-    headers = ("Id liste", "Nom", "Grade", "Structure", "Padmin actuel", "Motif")
+    headers = ("Id liste", "Nom", "Grade", "Structure", "Padmin actuel",
+               "Lieu de détention", "Peine", "Motif")
     for col, h in enumerate(headers, start=1):
         write_literal_cell_value(ws, 2, col, h)
         writable_cell(ws, 2, col).font = Font(bold=True)
 
     for i, r in enumerate(export_rows(rows), start=3):
+        detail = details.get(str(r.id or ""))
         write_literal_cell_value(ws, i, 1, r.id or "")
         write_literal_cell_value(ws, i, 2, r.noms or "")
         write_literal_cell_value(ws, i, 3, format_grade_display(r.grade, grades))
         write_literal_cell_value(ws, i, 4, r.structure or "")
         write_literal_cell_value(ws, i, 5, r.position_admin or "")
-        write_literal_cell_value(ws, i, 6, r.obs or "")
+        write_literal_cell_value(ws, i, 6, (detail.lieu_detention if detail else "") or "")
+        write_literal_cell_value(ws, i, 7, (detail.peine if detail else "") or "")
+        write_literal_cell_value(ws, i, 8, (detail.motif if detail else r.obs) or "")
 
     _autosize(ws, headers, 3, max(3, len(rows) + 2))
     export_phase("write", total=1, detail="Écriture du document final")

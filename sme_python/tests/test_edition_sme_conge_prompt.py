@@ -8,7 +8,6 @@ import pytest
 from PySide6.QtWidgets import QDialog
 
 from sme_gend.services.padmin_satellite_apply import prompt_admin_conge_for_row
-from sme_gend.ui.views.edition_sme_view import EditionSmeView
 
 
 @pytest.mark.parametrize("accepted,save_error", [(True, False), (False, False), (True, True)])
@@ -48,13 +47,13 @@ def test_conge_prompt_saves_dossier_or_reports_failure(monkeypatch, accepted, sa
 
 
 @pytest.mark.parametrize("saved", [True, False])
-def test_position_change_restored_when_conge_not_saved(monkeypatch, saved):
-    prompt = MagicMock(return_value=saved)
+def test_position_change_needs_conge_form(monkeypatch, saved):
+    from sme_gend.services.padmin_satellite_apply import prepare_position_change
+    prompt = MagicMock(return_value=(lambda *a: None) if saved else False)
     monkeypatch.setattr(
         "sme_gend.services.padmin_satellite_apply.prompt_admin_conge_for_row", prompt,
     )
-    view = SimpleNamespace(_settings=object(), _model=MagicMock(), _lbl_status=MagicMock())
-    row = object()
-    EditionSmeView._on_padmin_changed(view, row, "Présent", "CongéAdmin")
-    prompt.assert_called_once_with(view, view._settings, row)
-    assert view._model.undo_last.called == (not saved)
+    settings, row = object(), object()
+    result = prepare_position_change(None, settings, row, old_padmin="Présent", new_padmin="CongéAdmin")
+    prompt.assert_called_once_with(None, settings, row, prepare_only=True)
+    assert callable(result) == saved

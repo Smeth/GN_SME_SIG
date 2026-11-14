@@ -19,6 +19,16 @@ def is_present_strict(row: ListeGeneraleRow, *, index=None) -> bool:
                                    index=index if index is not None else default_presence_index())
 
 
+def is_present_numerique(row: ListeGeneraleRow, *, index=None) -> bool:
+    """Rubrique « Présents » de la matrice NUMERIQUE : Présent + StageInterne.
+
+    Règle du modèle officiel (formule Présents = « Présent » + « StageInterne »).
+    La feuille PRESENT et la Liste des présents restent sur ``is_present_strict``
+    (sans les stagiaires internes).
+    """
+    return is_present_strict(row, index=index) or position_code(row.position_admin) == "stage_interne"
+
+
 def _eq_padmin(row: ListeGeneraleRow, code: str) -> bool:
     actual, expected = position_code(row.position_admin), position_code(code)
     if actual is not None and expected is not None:
@@ -34,7 +44,6 @@ def _one_of_padmin(row: ListeGeneraleRow, codes: tuple[str, ...]) -> bool:
 PADMIN_DETACHE = "Détaché"
 PADMIN_DESERTEUR = "Déserteur"
 PADMIN_CONGE_ADMIN = "CongéAdmin"
-PADMIN_CONGE_EXP = "CongéExp"
 PADMIN_MISSION = "Mission"
 PADMIN_MALADE = "Malade"
 PADMIN_INST_MR = "Inst Mise Route"
@@ -54,7 +63,7 @@ def row_predicate_for_rubrique(key: str) -> Callable[[ListeGeneraleRow], bool]:
     if k == "inscrits":
         return predicate_inscrit
     if k == "presents":
-        return is_present_strict
+        return is_present_numerique
     if k == "detache":
         return lambda r: _eq_padmin(r, PADMIN_DETACHE)
     if k == "deserteur":
@@ -62,7 +71,9 @@ def row_predicate_for_rubrique(key: str) -> Callable[[ListeGeneraleRow], bool]:
     if k == "conge_admin":
         return lambda r: _eq_padmin(r, PADMIN_CONGE_ADMIN)
     if k == "conge_exp":
-        return lambda r: _eq_padmin(r, PADMIN_CONGE_EXP)
+        # Position « CongéExp » supprimée (tout congé = CongéAdmin). La ligne reste dans
+        # la matrice du modèle officiel NUMERIQUE (lignes fixes 8–19) et vaut toujours 0.
+        return lambda r: False
     if k == "mission":
         return lambda r: _eq_padmin(r, PADMIN_MISSION)
     if k == "malade":

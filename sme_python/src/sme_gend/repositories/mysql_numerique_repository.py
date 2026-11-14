@@ -53,6 +53,33 @@ def _date_str(v: object) -> str | None:
 SOURCE_SAISIE_MARK = ":saisie:"
 
 
+def _punition_detail(lieu, motif, peine, obs):
+    """Fiche punition normalisée : même forme en lecture, en écriture et en contrôle.
+
+    ``punition_motif`` NULL = fiche jamais saisie : l'ancien motif rangé dans « Obs »
+    est repris. '' = motif vidé volontairement : il reste vide.
+    """
+    from sme_gend.models.numerique_satellite import PunitionDetail
+
+    def short(value):
+        return " ".join(str(value or "").split())[:256] or None
+
+    shown = _str(obs) if motif is None else _str(motif)
+    return PunitionDetail(short(lieu), shown, short(peine))
+
+
+def _mise_route_detail(destination, day, reference, observation):
+    """Fiche mise en route normalisée : même forme en lecture, en écriture et en contrôle."""
+    from sme_gend.models.numerique_satellite import MiseRouteDetail
+    from sme_gend.services.access_date_parse import parse_access_date
+
+    def short(value):
+        return " ".join(str(value or "").split())[:256] or None
+
+    return MiseRouteDetail(short(destination), parse_access_date(day) if day else None,
+                           short(reference), _str(observation))
+
+
 def _is_saisie_manuelle(legacy: object) -> bool:
     """Vrai si la ligne vient d'une saisie dans l'application (et non de l'archive)."""
     return SOURCE_SAISIE_MARK in (_str(legacy) or "")
@@ -236,7 +263,7 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                     cur.execute(
                         history_read_sql(self._settings, """
                            SELECT c.type_conge_code, c.date_debut, c.date_fin, c.quota_jours,
-                               c.observation, p.annee_mois, c.source_code, c.id
+                               c.observation, p.annee_mois, c.source_code, c.id, c.lieu
                         FROM agent_conge c
                         LEFT JOIN sme_periode p ON p.id = c.sme_periode_id
                         WHERE c.agent_id = %s
@@ -260,6 +287,7 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                                 periode_sme=_str(r[5]),
                                 source_code=_str(r[6]),
                                 id=int(r[7]),
+                                lieu=_str(r[8]),
                             )
                         )
                     return out
@@ -383,20 +411,16 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
             params += (legacy_id, legacy_id)
         with self._connect(read_only=True) as conn:
             with conn.cursor() as cur:
-                cur.execute(q.replace("__WRITE_REVISION__", revision_sql("parcours_stage", "ps") + ", ps.reference_dossier, ps.session"), params)
+                cur.execute(q.replace("__WRITE_REVISION__", revision_sql("parcours_stage", "ps")
+                                      + ", ps.reference_dossier, ps.session, ps.periode_access"), params)
+                from sme_gend.services.stage_period_text import stage_display_period
                 for row in cur.fetchall():
-                    deb, fin = row[4], row[5]
-                    ddf = ""
-                    if deb and fin:
-                        ddf = f"{_date_str(deb)} — {_date_str(fin)}"
-                    elif deb:
-                        ddf = _date_str(deb) or ""
-                    elif fin:
-                        ddf = _date_str(fin) or ""
+                    periode_access = row[13] if len(row) > 13 else None
                     detail = StageDetail(
                         nature_stage=_str(row[1]),
                         lieu_stage=_str(row[2]),
-                        date_debut_fin=ddf or _str(row[3]),
+                        # Période : dates, ou texte Access quand les dates sont des bornes de repli.
+                        date_debut_fin=stage_display_period(row[4], row[5], periode_access),
                         write_token=token_from_row(row, 8),
                         reference_dossier=_str(row[11]) if len(row) > 11 else None,
                         session=_str(row[12]) if len(row) > 12 else None,
@@ -771,6 +795,123 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                     )
                     self._raise_if_event_missing(cur, "agent_desertion", desertion_id, aid)
 
+    def load_punitions(self, carriere_ids) -> dict[str, "PunitionDetail"]:
+        """Fiches punition / détention, par identifiant de ligne carrière (mois consulté)."""
+        from sme_gend.models.numerique_satellite import PunitionDetail
+
+        ids = sorted({int(i) for i in carriere_ids if str(i or "").strip().isdigit()})
+        if not ids:
+            return {}
+        out: dict[str, PunitionDetail] = {}
+        with self._connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(ids), 500):
+                    chunk = ids[start:start + 500]
+                    cur.execute(
+                        "SELECT id, punition_lieu_detention, punition_motif, punition_peine, obs "
+                        "FROM carriere_situation WHERE id IN (" + ",".join(["%s"] * len(chunk)) + ")",
+                        tuple(chunk),
+                    )
+                    for cid, lieu, motif, peine, obs in cur.fetchall():
+                        out[str(cid)] = _punition_detail(lieu, motif, peine, obs)
+        return out
+
+    @atomic_repository_write(carriere_arg="carriere_id")
+    def save_punition(self, carriere_id: str, detail: "PunitionDetail", *, expected=UNSET) -> "PunitionDetail":
+        """Enregistre la fiche punition / détention de la ligne carrière (un seul mois).
+
+        Renvoie la fiche telle qu'enregistrée (normalisée) : l'écran doit la garder
+        comme référence, sinon le contrôle suivant croit à une modification concurrente.
+        """
+        from sme_gend.services.business_audit import record_business_action
+
+        # Motif vide enregistré '' (et non NULL) : « vidé volontairement », l'ancien
+        # « Obs » ne doit plus réapparaître comme motif.
+        after = _punition_detail(detail.lieu_detention, detail.motif or "", detail.peine, None)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT punition_lieu_detention, punition_motif, punition_peine, obs, agent_id "
+                    "FROM carriere_situation WHERE id=%s FOR UPDATE",
+                    (int(carriere_id),),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise ValueError("Ligne carrière introuvable. Rechargez les données.")
+                before = _punition_detail(row[0], row[1], row[2], row[3])
+                if expected is not UNSET and expected is not None and before != expected:
+                    raise ValueError("Cette fiche a été modifiée sur un autre poste. Rechargez les données.")
+                cur.execute(
+                    "UPDATE carriere_situation SET punition_lieu_detention=%s, punition_motif=%s, "
+                    "punition_peine=%s WHERE id=%s",
+                    (after.lieu_detention, after.motif or "", after.peine, int(carriere_id)),
+                )
+        if before != after:
+            record_business_action(
+                self._settings, action="punition_update", module="personnel",
+                entity_id=str(carriere_id),
+                before=dict(lieu_detention=before.lieu_detention, motif=before.motif, peine=before.peine),
+                after=dict(lieu_detention=after.lieu_detention, motif=after.motif, peine=after.peine),
+            )
+        return after
+
+    def load_mises_en_route(self, carriere_ids) -> dict[str, "MiseRouteDetail"]:
+        """Fiches « Instance de mise en route », par identifiant de ligne carrière."""
+        from sme_gend.models.numerique_satellite import MiseRouteDetail
+
+        ids = sorted({int(i) for i in carriere_ids if str(i or "").strip().isdigit()})
+        out: dict[str, MiseRouteDetail] = {}
+        if not ids:
+            return out
+        with self._connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(ids), 500):
+                    chunk = ids[start:start + 500]
+                    cur.execute(
+                        "SELECT id, mise_route_destination, mise_route_date, mise_route_reference, mise_route_obs "
+                        "FROM carriere_situation WHERE id IN (" + ",".join(["%s"] * len(chunk)) + ")",
+                        tuple(chunk),
+                    )
+                    for cid, dest, day, ref, obs in cur.fetchall():
+                        out[str(cid)] = _mise_route_detail(dest, day, ref, obs)
+        return out
+
+    @atomic_repository_write(carriere_arg="carriere_id")
+    def save_mise_en_route(self, carriere_id: str, detail: "MiseRouteDetail", *, expected=UNSET) -> "MiseRouteDetail":
+        """Enregistre la fiche « Instance de mise en route » de la ligne carrière (un seul mois)."""
+        from sme_gend.services.business_audit import record_business_action
+
+        after = _mise_route_detail(detail.destination, detail.date_mise_route, detail.reference,
+                                   detail.observation)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT mise_route_destination, mise_route_date, mise_route_reference, mise_route_obs "
+                    "FROM carriere_situation WHERE id=%s FOR UPDATE",
+                    (int(carriere_id),),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise ValueError("Ligne carrière introuvable. Rechargez les données.")
+                before = _mise_route_detail(*row)
+                if expected is not UNSET and expected is not None and before != expected:
+                    raise ValueError("Cette fiche a été modifiée sur un autre poste. Rechargez les données.")
+                cur.execute(
+                    "UPDATE carriere_situation SET mise_route_destination=%s, mise_route_date=%s, "
+                    "mise_route_reference=%s, mise_route_obs=%s WHERE id=%s",
+                    (after.destination, after.date_mise_route, after.reference, after.observation,
+                     int(carriere_id)),
+                )
+        if before != after:
+            def as_dict(d):
+                return dict(destination=d.destination, reference=d.reference, observation=d.observation,
+                            date_mise_route=d.date_mise_route.isoformat() if d.date_mise_route else None)
+            record_business_action(
+                self._settings, action="mise_route_update", module="personnel",
+                entity_id=str(carriere_id), before=as_dict(before), after=as_dict(after),
+            )
+        return after
+
     @atomic_repository_write(legacy_arg="person_id")
     def upsert_desertion(self, person_id: str, detail: DeserteurDetail, *, expected=UNSET) -> None:
         """Crée/remplace la fiche désertion du mois de vue courant (comme ``upsert_malade``)."""
@@ -815,20 +956,25 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                 )
 
     @atomic_repository_write(legacy_arg="person_id")
-    def delete_desertion(self, person_id: str, *, expected=UNSET) -> None:
-        """Supprime la fiche désertion du mois de vue courant pour cet agent."""
+    def delete_desertion(self, person_id: str, *, expected=UNSET) -> int:
+        """Supprime la fiche désertion du mois de vue courant pour cet agent.
+
+        Renvoie le nombre de fiches réellement supprimées (0 : aucune fiche dans ce
+        mois, par exemple une fiche d'un mois antérieur ou une ligne sans fiche).
+        """
         kid = _norm_id(person_id)
         if not kid:
-            return
+            return 0
         with self._connect() as conn:
             with conn.cursor() as cur:
                 pid = self._periode_id(cur)
                 if expected is not UNSET:
                     aid = self._agent_id(cur, kid)
                     target = checked_target(cur, "agent_desertion", aid, pid, kid, expected)
-                    if target is not None:
-                        cur.execute("DELETE FROM agent_desertion WHERE id=%s AND agent_id=%s", (target, aid))
-                    return
+                    if target is None:
+                        return 0
+                    cur.execute("DELETE FROM agent_desertion WHERE id=%s AND agent_id=%s", (target, aid))
+                    return int(cur.rowcount or 0)
                 if pid is not None:
                     cur.execute(
                         """
@@ -849,6 +995,7 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                         """,
                         (kid, kid),
                     )
+                return int(cur.rowcount or 0)
 
     @staticmethod
     def _raise_if_event_missing(cur, table: str, event_id: int, agent_id: int) -> None:
@@ -890,8 +1037,10 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                 pid = self._periode_id(cur)
                 target = checked_target(cur, "parcours_stage", aid, pid, kid, expected, type_code=tc)
                 if target is not UNSET and target is not None:
-                    cur.execute("UPDATE parcours_stage SET date_debut=%s,date_fin=%s,nature_libelle=%s,lieu=%s,observation=%s,reference_dossier=%s,session=%s WHERE id=%s AND agent_id=%s",
-                                (d0, d1, detail.nature_stage, detail.lieu_stage, detail.date_debut_fin, detail.reference_dossier, detail.session, target, aid))
+                    # « observation » (note) et « periode_access » (texte Access) ne sont
+                    # jamais réécrits par la fiche : seules les dates et champs saisis changent.
+                    cur.execute("UPDATE parcours_stage SET date_debut=%s,date_fin=%s,nature_libelle=%s,lieu=%s,reference_dossier=%s,session=%s WHERE id=%s AND agent_id=%s",
+                                (d0, d1, detail.nature_stage, detail.lieu_stage, detail.reference_dossier, detail.session, target, aid))
                     return
                 cur.execute(
                     """
@@ -900,32 +1049,25 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                     """,
                     (tc, {"LOCAL": "Stage local", "EXTERIEUR": "Stage extérieur", "INTERNE": "Stage interne"}[tc]),
                 )
-                if pid is not None:
-                    cur.execute(
-                        """
-                        DELETE FROM parcours_stage
-                        WHERE agent_id = %s AND type_stage_code = %s
-                          AND (source_ligne_legacy = %s OR source_ligne_legacy IS NULL)
-                          AND sme_periode_id = %s
-                        """,
-                        (aid, tc, kid, pid),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        DELETE FROM parcours_stage
-                        WHERE agent_id = %s AND type_stage_code = %s
-                          AND (source_ligne_legacy = %s OR source_ligne_legacy IS NULL)
-                          AND sme_periode_id IS NULL
-                        """,
-                        (aid, tc, kid),
-                    )
+                scope = ("WHERE agent_id = %s AND type_stage_code = %s "
+                         "AND (source_ligne_legacy = %s OR source_ligne_legacy IS NULL) "
+                         + ("AND sme_periode_id = %s" if pid is not None else "AND sme_periode_id IS NULL"))
+                scope_params = (aid, tc, kid, pid) if pid is not None else (aid, tc, kid)
+                # La ligne remplacée peut porter le texte Access et une note : ils sont reportés.
+                cur.execute("SELECT periode_access, observation FROM parcours_stage " + scope +
+                            " ORDER BY id DESC", scope_params)
+                previous = cur.fetchall()
+                previous = previous if isinstance(previous, (list, tuple)) else []
+                kept_periode = next((r[0] for r in previous if r and r[0]), None)
+                kept_observation = next((r[1] for r in previous if len(r) > 1 and r[1]), None)
+                cur.execute("DELETE FROM parcours_stage " + scope, scope_params)
                 cur.execute(
                     """
                     INSERT INTO parcours_stage (
                       agent_id, sme_periode_id, type_stage_code, date_debut, date_fin,
-                      lieu, nature_libelle, source_ligne_legacy, observation, reference_dossier, session
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                      lieu, nature_libelle, source_ligne_legacy, observation, periode_access,
+                      reference_dossier, session
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         aid,
@@ -936,7 +1078,8 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                         detail.lieu_stage,
                         detail.nature_stage,
                         stage_source_access_id(kid),
-                        detail.date_debut_fin,
+                        kept_observation,
+                        kept_periode,
                         detail.reference_dossier,
                         detail.session,
                     ),

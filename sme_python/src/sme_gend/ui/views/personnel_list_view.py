@@ -1257,12 +1257,15 @@ class PersonnelListView(QWidget):
             return
         try:
             from sme_gend.services.personnel_form_service import save_personnel_form
-            new_id = save_personnel_form(self._service, dlg).id
+            saved = save_personnel_form(self._service, dlg)
+            new_id = saved.id
         except Exception as e:
             QMessageBox.critical(self, "Création", str(e))
             return
         self._show_status(f"Personnel créé (id {new_id}, journal d'audit). Ouvrez la fiche dossier pour les diplômes et passations de grade.")
         self._refresh_all(silent=True)
+        from sme_gend.ui.followup_effectif_movement_dialog import offer_effectif_movement
+        offer_effectif_movement(self, self._settings, [saved], category='GAIN')
 
     def _delete_current(self) -> None:
         rows = self._selected_row_objects()

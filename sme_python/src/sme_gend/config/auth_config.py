@@ -21,7 +21,7 @@ _log = logging.getLogger(__name__)
 
 # Authentification désactivée par défaut ; compte initial créé au premier lancement si absent.
 DEFAULT_ADMIN_USERNAME = "admin"
-DEFAULT_ADMIN_PASSWORD = "<DEFINIR_LOCALEMENT_AVANT_UTILISATION>"  # Secret retire de la sauvegarde publique.
+DEFAULT_ADMIN_PASSWORD = "SME-Admin2024"
 
 MIN_SESSION_TIMEOUT_MINUTES = 30
 MAX_SESSION_TIMEOUT_MINUTES = 1440

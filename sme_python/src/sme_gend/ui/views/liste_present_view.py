@@ -1076,7 +1076,7 @@ class ListePresentView(QWidget):
         self._btn_refresh.setObjectName("listePresentRefreshBtn")
         self._btn_refresh.setDefault(True)
         self._btn_refresh.setToolTip(
-            "Actualiser l’organisation des rubriques, sans charger les agents (F5)."
+            "Actualiser les rubriques et le total des présents du mois (F5)."
         )
         self._btn_refresh.clicked.connect(self._do_refresh)
         # F5 is owned by ShellWindow, shared with the status-bar refresh action.
@@ -1086,6 +1086,11 @@ class ListePresentView(QWidget):
         self._btn_toggle.setToolTip('Personnaliser la mise en page de la liste')
         self._btn_toggle.setVisible(layout_cfg is not None)
         self._btn_toggle.toggled.connect(self._on_toggle_panel)
+        self._btn_organize = QPushButton('Organiser…')
+        self._btn_organize.setObjectName('presentsOrganize')
+        self._btn_organize.setToolTip('Arborescence : ordre, structures et rattachements brigade–compagnie')
+        self._btn_organize.clicked.connect(self._on_organize)
+        self._btn_organize.setVisible(layout_cfg is not None)
 
         self._btn_pdf = QPushButton("🖨  PDF")
         self._btn_pdf.setToolTip("Charger et exporter tous les présents du mois (Ctrl+P)")
@@ -1163,6 +1168,7 @@ class ListePresentView(QWidget):
         toolbar.setSpacing(6)
         toolbar.addWidget(self._btn_refresh)
         toolbar.addWidget(self._btn_toggle)
+        toolbar.addWidget(self._btn_organize)
         toolbar.addWidget(_vsep())
         toolbar.addWidget(self._btn_pdf)
         toolbar.addWidget(self._btn_export)
@@ -1354,6 +1360,30 @@ class ListePresentView(QWidget):
         if checked:
             panel._ensure_data_caches()
         self._update_toolbar_density()
+
+    def _on_organize(self) -> None:
+        from PySide6.QtWidgets import QDialog
+        from sme_gend.services.auth_guard import require_permission
+        from sme_gend.services.presents_organization import PresentsOrganizationService
+        from sme_gend.ui.presents_organization_dialog import PresentsOrganizationDialog
+        from sme_gend.ui.bg_task import run_with_progress
+        if not require_permission(self, 'structures.codes') or not require_permission(self, 'effectifs.layout'):
+            return
+        if self._panel is not None and self._panel.has_unsaved_changes():
+            QMessageBox.warning(self, 'Brouillon en cours', 'Enregistrez ou annulez la personnalisation avant d’ouvrir l’organisation.')
+            return
+        service = PresentsOrganizationService(self._service._settings)
+        try:
+            snapshot = run_with_progress(self, 'Organisation', 'Chargement des structures et rattachements…', service.load)
+            if snapshot is None:
+                return
+            dialog = PresentsOrganizationDialog(service, snapshot, self)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                if self._panel is not None:
+                    self._panel.reload_from_disk()
+                self._do_refresh()
+        except Exception as exc:
+            QMessageBox.warning(self, 'Organisation', str(exc))
 
     def _on_open_layout(self) -> None:
         if self._open_layout:

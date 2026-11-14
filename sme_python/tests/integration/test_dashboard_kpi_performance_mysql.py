@@ -26,7 +26,6 @@ def test_performance_lot29_dashboard_kpi_benchmark(isolated_mysql,monkeypatch,tm
     monkeypatch.setattr(liste_generale_cache,'get_liste_rows',lambda st,loader:rows)
     monkeypatch.setattr(dash,'padmin_counts_as_present',lambda value,*a,**kw:value in ('Présent','Mission'))
     monkeypatch.setattr(dash,'build_career_alerts_kpi_card',lambda *a,**kw:None)
-    monkeypatch.setattr(dash,'build_conge_long_alert_kpi_card',lambda *a,**kw:None)
     monkeypatch.setattr('sme_gend.repositories.subdivision_repository.SubdivisionRepository',lambda st:SimpleNamespace(fetch_flat_hierarchy=lambda:[]))
     counts={'context':0,'sql':0};original=sme_context.load_sme_context;execute=pymysql.cursors.Cursor.execute
     def context():counts['context']+=1;return original()

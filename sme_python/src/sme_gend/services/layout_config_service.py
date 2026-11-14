@@ -43,10 +43,13 @@ class LayoutConfigService:
         from sme_gend.services.shared_config_write import may_write_config
 
         raw=load_layout_payload(self._settings)
-        if raw is not None:
+        # Reset writes {} to prevent legacy local configuration from being
+        # reimported. It is an uninitialized layout, not an explicit empty
+        # sections list. Imported references must be usable afterwards.
+        if raw is not None and raw != {}:
             cfg=ListeLayoutConfig.from_dict(raw);cfg.write_token=fingerprint(raw)
-            return cfg
-        cfg=self.build_default_from_database();cfg.write_token=fingerprint(None)
+            return self._refresh_parent_labels(cfg)
+        cfg=self.build_default_from_database();cfg.write_token=fingerprint(raw)
         # A writer already owning a transaction will save its final layout once.
         if not read_only and may_write_config('liste_present_layout') and not has_import_transaction(self._settings):
             try:self.save(cfg)
@@ -54,6 +57,27 @@ class LayoutConfigService:
                 raw=load_layout_payload(self._settings)
                 if raw is None:raise
                 cfg=ListeLayoutConfig.from_dict(raw);cfg.write_token=fingerprint(raw)
+        return self._refresh_parent_labels(cfg)
+
+    def _refresh_parent_labels(self, cfg):
+        """Company links use IDs in the reference graph, even after a rename."""
+        if not any(section.subdivision_parents for section in cfg.sections):
+            return cfg
+        from sme_gend.repositories.mysql_connection import MySQLConnection
+        with MySQLConnection(self._settings).connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute('SELECT s.code,child.libelle,parent.libelle '
+                            'FROM structure_organigram_node n '
+                            'JOIN structure_organigram_node p ON p.id=n.parent_id '
+                            'JOIN ref_subdivision_arme child ON child.id=n.rsa_id '
+                            'JOIN ref_subdivision_arme parent ON parent.id=p.rsa_id '
+                            'JOIN ref_structure s ON s.id=child.structure_id '
+                            'WHERE n.actif=1 AND p.actif=1 AND child.structure_id=parent.structure_id')
+                links = {}
+                for code, child, parent in cur.fetchall():
+                    links.setdefault(code, {})[child] = parent
+        for section in cfg.sections:
+            section.subdivision_parents = links.get(section.structure_code, {})
         return cfg
 
     def save(self, cfg: ListeLayoutConfig) -> None:

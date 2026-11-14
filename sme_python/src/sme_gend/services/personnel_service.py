@@ -309,6 +309,11 @@ class PersonnelService:
             restored = self._repo.fetch_by_id(new_id)
             if restored is None:
                 raise RuntimeError("Restauration effectuée mais fiche introuvable après insertion.")
+            # Pendant de la PERTE du retrait : GAIN « REINTEGRATION » dans le mois de
+            # restauration, dans la même transaction (tout ou rien), sans doublon.
+            record_gain = getattr(self._repo, "record_reintegration_gain", None)
+            gain_created = bool(record_gain(new_id)) if callable(record_gain) else False
+            self.last_restore_gain_created = gain_created
             empty = ListeGeneraleRow(
                 id="0",
                 noms=None,
@@ -339,7 +344,8 @@ class PersonnelService:
             audit_log.append_personnel_audit(
                 action="restore",
                 personnel_id=_audit_personnel_id(restored),
-                changes={"restored_from_career_id": {"old": cid, "new": new_id}},
+                changes={"restored_from_career_id": {"old": cid, "new": new_id},
+                         "gain_reintegration": {"old": None, "new": "créé" if gain_created else "déjà présent"}},
                 snapshot_before={},
                 snapshot_after=audit_log.row_to_audit_dict(restored),
                 sme_mois_context=ctx,

@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sme_gend.services.numerique_padmin import PADMIN_CONGE_ADMIN, PADMIN_CONGE_EXP
-
 CONGE_TYPE_ADMIN = "ADMIN"
+# Types historiques : plus proposés ni créés (tout congé = CongéAdmin). Conservés
+# uniquement pour afficher d'éventuelles anciennes fiches.
 CONGE_TYPE_EXPECTATIVE = "EXPECTATIVE"
 CONGE_TYPE_AUTRE = "AUTRE"
 
@@ -17,21 +17,18 @@ CONGE_TYPE_LABELS: dict[str, str] = {
     CONGE_TYPE_AUTRE: "Autre congé",
 }
 
-_PADMIN_TO_CONGE: dict[str, str] = {
-    PADMIN_CONGE_ADMIN.casefold(): CONGE_TYPE_ADMIN,
-    PADMIN_CONGE_EXP.casefold(): CONGE_TYPE_EXPECTATIVE,
-}
+# Types proposés à la saisie : un seul, CongéAdmin = Congé.
+CONGE_TYPES_SAISIE: tuple[str, ...] = (CONGE_TYPE_ADMIN,)
 
 
 def padmin_to_conge_type(position_admin: str | None) -> str | None:
-    p = (position_admin or "").strip().casefold()
-    if not p:
-        return None
-    if p in _PADMIN_TO_CONGE:
-        return _PADMIN_TO_CONGE[p]
-    if "congé" in p or "conge" in p:
-        return CONGE_TYPE_AUTRE
-    return None
+    """Type de congé d'une position : « CongéAdmin » → ADMIN, sinon aucun.
+
+    Par code de position : « Congé maladie » (variante de Malade) n'est pas un congé.
+    """
+    from sme_gend.services.position_codes import position_code
+
+    return CONGE_TYPE_ADMIN if position_code(position_admin) == "conge_admin" else None
 
 
 def quota_days_between(debut: date | None, fin: date | None) -> float | None:
@@ -104,13 +101,7 @@ def import_conges_from_access(
         aid = _agent_id(cur, leg)
         if not aid:
             continue
-        type_raw = (_str_or_empty(r[1]) or "").casefold()
-        if "expect" in type_raw or "exp" in type_raw:
-            tc = CONGE_TYPE_EXPECTATIVE
-        elif "admin" in type_raw:
-            tc = CONGE_TYPE_ADMIN
-        else:
-            tc = CONGE_TYPE_AUTRE
+        tc = CONGE_TYPE_ADMIN  # CongéAdmin = Congé : un seul type de congé.
         d0 = parse_access_date(r[2])
         d1 = parse_access_date(r[3])
         if d0 is None:
@@ -140,13 +131,30 @@ def import_conges_from_access(
     return n, None
 
 
+def _has_manual_conge(cur: Any, agent_id: int, sme_periode_id: int,
+                      month_start: date | None, month_end: date | None) -> bool:
+    """Congé saisi ou corrigé à la main rattaché à ce mois, ou dont les dates le couvrent."""
+    sql = "SELECT 1 FROM agent_conge WHERE agent_id=%s AND source_code='saisie' AND (sme_periode_id=%s"
+    params: list[Any] = [agent_id, sme_periode_id]
+    if month_start is not None and month_end is not None:
+        sql += " OR (date_debut <= %s AND (date_fin IS NULL OR date_fin >= %s))"
+        params += [month_end, month_start]
+    cur.execute(sql + ") LIMIT 1", tuple(params))
+    return cur.fetchone() is not None
+
+
 def sync_conges_from_carriere_period(
     cur: Any,
     *,
     sme_periode_id: int,
     import_lot_id: int | None,
+    access_details: dict[str, tuple[str | None, str | None]] | None = None,
 ) -> int:
-    """Crée / met à jour des congés pour les agents en position CongéAdmin / CongéExp."""
+    """Crée / met à jour des congés pour les agents en position CongéAdmin.
+
+    ``access_details`` : {Id Access: (lieu, observation)} lus dans TabCongeAdmin.
+    """
+    access_details = access_details or {}
     from sme_gend.services.mysql_import_period import first_day_of_month, last_day_of_month
 
     cur.execute(
@@ -173,6 +181,8 @@ def sync_conges_from_carriere_period(
         tc = padmin_to_conge_type(padmin)
         if not tc:
             continue
+        if _has_manual_conge(cur, int(aid), sme_periode_id, default_debut, default_fin):
+            continue  # Un congé saisi couvre déjà ce mois : pas de doublon déduit de la position.
         if isinstance(d0, datetime):
             d0 = d0.date()
         if isinstance(d1, datetime):
@@ -184,6 +194,7 @@ def sync_conges_from_carriere_period(
         if d0 is None:
             continue
         legacy = f"{leg or aid}:padmin:{sme_periode_id}"
+        lieu, access_obs = access_details.get(str(leg or "").strip(), (None, None))
         upsert_conge_row(
             cur,
             agent_id=int(aid),
@@ -192,10 +203,11 @@ def sync_conges_from_carriere_period(
             date_debut=d0,
             date_fin=d1,
             quota_jours=quota_days_between(d0, d1),
-            observation=f"Déduit de la position admin « {padmin} »",
+            observation=access_obs or f"Déduit de la position admin « {padmin} »",
             source_code="import_padmin",
             legacy=legacy,
             import_lot_id=import_lot_id,
+            lieu=lieu,
         )
         n += 1
     return n
@@ -214,21 +226,31 @@ def upsert_conge_row(
     source_code: str,
     legacy: str,
     import_lot_id: int | None,
+    lieu: str | None = None,
 ) -> None:
     leg = (legacy or "").strip() or f"{agent_id}:{date_debut}:{type_code}"
     cur.execute(
         """
         INSERT INTO agent_conge (
           agent_id, sme_periode_id, type_conge_code, date_debut, date_fin,
-          quota_jours, observation, source_code, source_ligne_legacy, import_lot_id
-        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+          quota_jours, lieu, observation, source_code, source_ligne_legacy, import_lot_id
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         ON DUPLICATE KEY UPDATE
-          type_conge_code = VALUES(type_conge_code),
-          date_fin = COALESCE(VALUES(date_fin), date_fin),
-          quota_jours = COALESCE(VALUES(quota_jours), quota_jours),
-          observation = COALESCE(VALUES(observation), observation),
-          source_code = VALUES(source_code),
-          import_lot_id = COALESCE(VALUES(import_lot_id), import_lot_id)
+          type_conge_code = IF(source_code = 'saisie' AND VALUES(source_code) <> 'saisie',
+                               type_conge_code, VALUES(type_conge_code)),
+          date_fin = IF(source_code = 'saisie' AND VALUES(source_code) <> 'saisie',
+                        date_fin, COALESCE(VALUES(date_fin), date_fin)),
+          quota_jours = IF(source_code = 'saisie' AND VALUES(source_code) <> 'saisie',
+                           quota_jours, COALESCE(VALUES(quota_jours), quota_jours)),
+          lieu = IF(source_code = 'saisie' AND VALUES(source_code) <> 'saisie',
+                    lieu, COALESCE(VALUES(lieu), lieu)),
+          observation = IF(source_code = 'saisie' AND VALUES(source_code) <> 'saisie',
+                           observation, COALESCE(VALUES(observation), observation)),
+          import_lot_id = IF(source_code = 'saisie' AND VALUES(source_code) <> 'saisie',
+                             import_lot_id, COALESCE(VALUES(import_lot_id), import_lot_id)),
+          -- En dernier : les IF ci-dessus lisent l'ancienne valeur. Un congé corrigé à la
+          -- main (« saisie ») n'est jamais écrasé par un import ni par la synchronisation.
+          source_code = IF(source_code = 'saisie', 'saisie', VALUES(source_code))
         """,
         (
             agent_id,
@@ -237,6 +259,7 @@ def upsert_conge_row(
             date_debut,
             date_fin,
             quota_jours,
+            lieu,
             observation,
             source_code,
             leg,

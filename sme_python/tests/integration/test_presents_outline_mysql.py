@@ -85,7 +85,11 @@ def test_outline_reads_only_references_and_keeps_database_unchanged(isolated_mys
     else:
         assert 'SYNTHETIC DIRECTION' in html
         assert html.index('SYNTHETIC ALPHA') < html.index('SYNTHETIC BETA')
-    assert not any(re.search(r'\b(?:FROM|JOIN)\s+`?(?:agent|carriere_situation|ref_grade)`?\b', query, re.I) for query in observed)
+    population_queries = [query for query in observed
+        if re.search(r'\b(?:FROM|JOIN)\s+`?(?:agent|carriere_situation|ref_grade)`?\b', query, re.I)]
+    assert population_queries and all(re.match(r'\s*SELECT COUNT\(\*\)', query, re.I)
+                                      for query in population_queries)
+    assert outline.total_presents is not None
     assert not any(re.match(r'\s*(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|REPLACE)\b', query, re.I) for query in observed)
     assert database_state() == before
     with connect(**params) as connection:

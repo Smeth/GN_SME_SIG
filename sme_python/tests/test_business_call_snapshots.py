@@ -28,7 +28,8 @@ def test_conges_form_sends_displayed_history_without_refreshing_after_conflict(m
     shown=SimpleNamespace(id=23);movement=SimpleNamespace(conge=shown,liste=SimpleNamespace(id='42',noms='SYNTHETIC',satellite_join_key=lambda:'42'))
     owner=SimpleNamespace(_check_can_edit=lambda:True,_selected_movement=lambda:movement,
         _conge_dates=lambda:(date(2026,10,1),date(2026,10,4)),_f_type=SimpleNamespace(currentData=lambda:'CA'),
-        _f_obs=SimpleNamespace(text=lambda:'synthetic'),_view_mois='2026-10',_scoped_settings=object(),
+        _f_obs=SimpleNamespace(text=lambda:'synthetic'),_f_lieu=SimpleNamespace(text=lambda:''),
+        _view_mois='2026-10',_scoped_settings=object(),
         _view_data=MagicMock(),_reload_lists_async=MagicMock())
     service=MagicMock()
     if conflict:service.update_conge.side_effect=ValueError('synthetic conflict')

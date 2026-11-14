@@ -99,21 +99,23 @@ def personnel_cells(row, number, gmap):
 def detail_cells(row, details):
     """Intitulé, lieu, référence, début, fin, observations — depuis le vrai registre."""
     p = (row.position_admin or "").strip().casefold().replace(" ", "")
+    from sme_gend.services.position_codes import position_code
+    code = position_code(row.position_admin)
     key = row.satellite_join_key()
-    if p == "mission":
+    if code == 'mission':
         d = details["missions"].get(key)
         if d:
             return [d.nature, d.lieu_mission, d.refnds, d.date_depart, None, row.obs]
-    if p == "malade":
+    if code == 'malade':
         d = details["malades"].get(key)
         if d:
             return [d.pathologie, None, None, d.date_constat, None, d.obs]
-    stage_key = {"stagelocal": "stages_loc", "stageex": "stages_ex", "stageinterne": "stages_internal"}.get(p)
+    stage_key = {'stage_local':'stages_loc','stage_ex':'stages_ex','stage_interne':'stages_internal'}.get(code)
     if stage_key:
         d = details[stage_key].get(key)
         if d:
             return [d.nature_stage, d.lieu_stage, d.reference_dossier, d.date_debut_fin, None, row.obs]
-    if p.startswith(("congé", "conge")):
+    if code == 'conge_admin' or (code is None and p.startswith(("congé", "conge"))):
         from sme_gend.services.agent_conge_service import padmin_to_conge_type
         expected = padmin_to_conge_type(row.position_admin)
         d = details.get("conges_by_type", {}).get((key, expected))
@@ -122,12 +124,18 @@ def detail_cells(row, details):
             if d is not None and getattr(d, "type_conge", expected) != expected:
                 d = None
         if d:
-            return [d.type_label, None, None, d.date_debut, d.date_fin, d.observation]
-    if p == "déserteur":
+            # Lieu du congé (« Lieu de jouissance du congé » dans le modèle officiel).
+            return [d.type_label, getattr(d, "lieu", None), None, d.date_debut, d.date_fin, d.observation]
+    if code == 'deserteur':
         d = details["deserteurs"].get(key)
         if d:
             return [row.position_admin, None, d.reference_dossier, d.dat_desertion, None, row.obs]
     d = details["positions"].get((key, p))
+    if d and code == 'detache':
+        # Fiche Access TabDetachement : organisme d'accueil, lieu, RefNds, DateDet.
+        autorite = d[5] if len(d) > 5 else None
+        title = f"{row.position_admin} — {autorite}" if autorite else row.position_admin
+        return [title, d[2], d[3], d[0], d[1], row.obs]
     if d:
         return [row.position_admin, d[2], d[3], d[0], d[1], d[4]]
     return [row.position_admin, None, None, None, None, row.obs]

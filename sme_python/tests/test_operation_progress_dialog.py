@@ -30,8 +30,9 @@ def test_percentage_checklist_and_counters_are_visible_and_never_finish_early(ap
     dialog.apply_snapshot(snapshot());dialog.show();app.processEvents()
     assert dialog._bar.value()==40 and dialog._bar.isTextVisible()
     assert dialog._percentage.text()=='40 %' and dialog._percentage.isVisible()
-    assert dialog._steps.count()==3 and 'Terminée' in dialog._steps.item(0).text()
-    assert 'En cours' in dialog._steps.item(1).text() and 'À venir' in dialog._steps.item(2).text()
+    assert not hasattr(dialog, '_steps')
+    assert 'Étape 2 / 3' in dialog._heading.text()
+    assert 'Suppression des données' in dialog._heading.text()
     assert '4 000' in dialog._counter.text()
     assert dialog.grab().save(str(tmp_path/'operation_progress.png'))
     dialog.apply_snapshot(snapshot(100))
@@ -73,12 +74,12 @@ def test_failure_keeps_the_last_stage_visible_until_user_acknowledges(app):
     def close_error():
         for dialog in QApplication.topLevelWidgets():
             if isinstance(dialog,OperationProgressDialog) and dialog._failed:
-                errors.append((dialog._bar.value(),dialog._steps.item(1).text(),dialog._detail.text(),dialog._counter.text()))
+                errors.append((dialog._bar.value(),dialog._heading.text(),dialog._detail.text(),dialog._counter.text()))
                 dialog._close.click()
     timer=QTimer();timer.timeout.connect(close_error);timer.start(5)
     try:assert bg_task.run_with_operation_progress(None,'Test','Préparation',work) is None
     finally:timer.stop()
-    assert errors and errors[0][0]<100 and 'Interrompue' in errors[0][1]
+    assert errors and errors[0][0]<100 and 'interrompue' in errors[0][1]
     assert 'Synthetic failure' in errors[0][2]
     assert 'non terminée' in errors[0][3]
 

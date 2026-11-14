@@ -169,7 +169,10 @@ def shared_media_write_target(requested_root, *, settings=None, gate=None):
 
 def _root_children(root):
     if not root.is_dir():
-        raise OSError('Dossier partagé source inaccessible ; aucune bascule effectuée.')
+        raise OSError(
+            f'Dossier partagé source inaccessible : {root}. Vérifiez que le partage existe, '
+            'que le réseau est disponible et que ce poste peut le lire. Aucune bascule effectuée.'
+        )
     return {child.name.casefold():child for child in root.iterdir()}
 
 

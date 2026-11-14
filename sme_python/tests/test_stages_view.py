@@ -99,7 +99,7 @@ def test_parse_ym() -> None:
 def test_padmin_for_stage_kind() -> None:
     assert padmin_for_stage_kind("local") == "StageLocal"
     assert padmin_for_stage_kind("ex") == "StageEx"
-    assert padmin_for_stage_kind("interne") == "Stage interne"
+    assert padmin_for_stage_kind("interne") == "StageInterne"
     assert stage_kind_label("local") == "Stage local"
     assert _is_any_stage_row(_row("StageLocal"))
     assert not _is_any_stage_row(_row("Présent"))

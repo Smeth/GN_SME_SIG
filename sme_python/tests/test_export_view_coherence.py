@@ -181,6 +181,7 @@ def test_detaches_explicit_snapshot_never_refetches_all_agents(tmp_path,monkeypa
     monkeypatch.setattr(mod,'DetachesService',forbidden)
     monkeypatch.setattr(mod,'GradeRepository',lambda settings:SimpleNamespace(fetch_all=lambda:[]))
     monkeypatch.setattr(detaches_sheet_writer,'_sort_persons',lambda rows,*a:list(rows))
+    monkeypatch.setattr('sme_gend.services.detachement.fiches_by_row_id',lambda settings,rows:{})
     settings=Settings(database_path=tmp_path/'unused.mdb',mysql_view_mois='2026-09')
     cfg=DetachesFileConfig();rows=[person(noms='VISIBLE ONLY',position_admin='Détaché')]
     path=tmp_path/'detaches.xlsx'
@@ -330,3 +331,26 @@ def test_personnel_export_month_is_captured_before_the_file_dialog(app,tmp_path,
     monkeypatch.setattr('sme_gend.services.personnel_excel_export.'+target,exporter)
     getattr(getattr(ui,class_name),method)(view)
     assert seen[0]['log_mois']=='2026-09'
+
+
+def test_official_detaches_sheet_uses_access_fiche_lieu_and_datedet(tmp_path, monkeypatch):
+    # Colonnes « Lieu de détachement » / « Date de détachement » = Lieu / DateDet de la
+    # fiche (Access TabDetachement), plus la date de grade ni un lieu par défaut.
+    from datetime import date
+    from sme_gend.config.settings import Settings
+    from sme_gend.models.detaches_file_config import DetachesFileConfig
+    from sme_gend.services import detaches_excel_export as mod, detaches_sheet_writer
+    from sme_gend.services.detachement import DetachementFiche
+    monkeypatch.setattr(mod, 'GradeRepository', lambda settings: SimpleNamespace(fetch_all=lambda: []))
+    monkeypatch.setattr(detaches_sheet_writer, '_sort_persons', lambda rows, *a: list(rows))
+    rows = [person(noms='AVEC FICHE', position_admin='Détaché'), person(noms='SANS FICHE', position_admin='Détaché')]
+    rows[1].id = 'other'
+    monkeypatch.setattr('sme_gend.services.detachement.fiches_by_row_id', lambda settings, rs: {
+        str(rows[0].id): DetachementFiche(date(2023, 7, 7), 'EMP-PR', 'Pointe-Noire', 'NDS 1')})
+    settings = Settings(database_path=tmp_path / 'unused.mdb', mysql_view_mois='2026-09')
+    path = tmp_path / 'detaches.xlsx'
+    mod.export_detaches_workbook_full(settings, path, DetachesFileConfig(), use_template=False, rows=rows)
+    with closing(load_workbook(path)) as wb:
+        lines = {r[4]: r for r in wb['DETACHE'].iter_rows(min_row=4, values_only=True) if r[4]}
+    assert lines['AVEC FICHE'][2] == 'Pointe-Noire' and lines['AVEC FICHE'][6] == '07/07/2023'
+    assert lines['SANS FICHE'][2] == 'BRAZZAVILLE' and lines['SANS FICHE'][6] is None

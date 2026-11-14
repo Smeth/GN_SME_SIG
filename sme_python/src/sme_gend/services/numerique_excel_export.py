@@ -190,7 +190,7 @@ def _month_index_vowel_start(month_idx_0: int) -> bool:
 def _fr_title_mois_de(year: int, month_idx_0: int) -> str:
     """Titre principal type « Mois d'avril 2026 » / « Mois de mars 2026 »."""
     name = _MONTHS_FR[month_idx_0]
-    part = f"d'{name}'" if _month_index_vowel_start(month_idx_0) else f"de {name}"
+    part = f"d'{name}" if _month_index_vowel_start(month_idx_0) else f"de {name}"
     return f"Mois {part} {year}"
 
 
@@ -1465,9 +1465,17 @@ def _capture_numerique_workbook_data(settings, mois, grade_order, movement_setti
         grades = GradeRepository(settings).fetch_all()
         previous = resolve_recap_cd_baseline(settings, mois, grade_order,
                                              grade_abbrev_map=build_grade_abbrev_map(grades))
+        from sme_gend.services.position_codes import position_code
+        satellites = NumeriqueSatelliteRepository(settings)
+        details = export_details(satellites)
+        # Fiches portées par la ligne carrière du mois (feuilles DETENTION-PRISON et NON-REJOINT).
+        details["punitions"] = satellites.load_punitions(
+            r.id for r in rows if position_code(r.position_admin) in ("punis", "prison_ma"))
+        details["mises_en_route"] = satellites.load_mises_en_route(
+            r.id for r in rows if position_code(r.position_admin) == "inst_mr")
         dataset = {
             "mois": mois, "rows": rows, "grades": grades,
-            "details": export_details(NumeriqueSatelliteRepository(settings)),
+            "details": details,
             "detaches": sorted((row for row in rows if in_detaches_scope(row)), key=_sort_key_detaches),
             "previous_counts": previous, "movements": _movements(movement_settings, mois, rows),
             "detaches_config": DetachesConfigService(settings).load_for_export().to_dict(),

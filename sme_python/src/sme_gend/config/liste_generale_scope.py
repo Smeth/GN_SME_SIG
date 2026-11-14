@@ -43,7 +43,7 @@ def should_filter_liste_for_display_mois(
     if month_is_closed:
         return True
     cons = (consultation_mois or "").strip()
-    return bool(cons and op and ym != op)
+    return bool(cons and ym != op)
 
 
 def resolve_export_mois(settings: Settings, *, context=None) -> str | None:

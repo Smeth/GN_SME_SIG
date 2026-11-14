@@ -847,25 +847,78 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
                         cur.execute("SELECT 1 FROM agent_passation_grade WHERE agent_id=%s LIMIT 1", (int(agent_id),))
                         if cur.fetchone():
                             return
+                    # « ndecision » de la carrière = N° de décision d'ENGAGEMENT : il ne
+                    # dépend pas du grade et n'est jamais effacé ni remplacé ici.
                     cur.execute(
                         """
                         UPDATE carriere_situation SET
-                          grade_libelle=NULL, date_grade=NULL, ndecision=NULL, grade_id=NULL
+                          grade_libelle=NULL, date_grade=NULL, grade_id=NULL
                         WHERE id=%s
                         """,
                         (int(carriere_id),),
                     )
                     return
-                gl, dp, nd = row[0], row[1], row[2]
+                gl, dp = row[0], row[1]
                 gid = self._resolve_grade_id(cur, str(gl or ""))
+                # Le N° de décret/arrêté du grade reste sur la passation ; il n'écrase
+                # plus le N° de décision d'engagement de la carrière.
                 cur.execute(
                     """
                     UPDATE carriere_situation SET
-                      grade_libelle=%s, date_grade=%s, ndecision=%s, grade_id=%s
+                      grade_libelle=%s, date_grade=%s, grade_id=%s
                     WHERE id=%s
                     """,
-                    (gl, dp, nd, gid, int(carriere_id)),
+                    (gl, dp, gid, int(carriere_id)),
                 )
+
+    def current_grade_decree(self, agent_id: int, grade_libelle: str | None) -> str | None:
+        """N° de décret/arrêté du grade actuel (dernière passation de ce grade)."""
+        gl = (grade_libelle or "").strip()
+        if not gl:
+            return None
+        with self._connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT ndecision FROM agent_passation_grade WHERE agent_id=%s "
+                    "AND UPPER(TRIM(grade_libelle))=UPPER(%s) "
+                    "ORDER BY COALESCE(date_passation,'1900-01-01') DESC, id DESC LIMIT 1",
+                    (int(agent_id), gl),
+                )
+                row = cur.fetchone()
+        return (str(row[0]).strip() or None) if row and row[0] else None
+
+    @atomic_repository_write(agent_arg="agent_id")
+    def set_current_grade_decree(self, agent_id: int, grade_libelle: str | None,
+                                 date_grade: date | None, decree: str | None) -> bool:
+        """Enregistre le N° de décret/arrêté sur la passation du grade actuel.
+
+        Met à jour la dernière passation de ce grade ; à défaut, la crée. Ne touche
+        jamais au N° de décision d'engagement (``carriere_situation.ndecision``).
+        Renvoie True si une valeur a changé.
+        """
+        gl = (grade_libelle or "").strip()
+        if not gl:
+            return False
+        value = (decree or "").strip() or None
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, ndecision FROM agent_passation_grade WHERE agent_id=%s "
+                    "AND UPPER(TRIM(grade_libelle))=UPPER(%s) "
+                    "ORDER BY COALESCE(date_passation,'1900-01-01') DESC, id DESC LIMIT 1 FOR UPDATE",
+                    (int(agent_id), gl),
+                )
+                row = cur.fetchone()
+                if row is not None:
+                    if ((row[1] or "").strip() or None) == value:
+                        return False
+                    cur.execute("UPDATE agent_passation_grade SET ndecision=%s WHERE id=%s", (value, int(row[0])))
+                    return True
+        if value is None:
+            return False
+        self.insert_passation(agent_id, grade_libelle=gl, date_passation=date_grade, ndecision=value,
+                              obs="Saisie applicative")
+        return True
 
     @atomic_repository_write(agent_arg="agent_id")
     def sync_carriere_affectation_from_dossier(
@@ -967,7 +1020,11 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
 
     @atomic_repository_write(agent_arg="agent_id")
     def apply_dated_grade(self, agent_id, before, effective_date, *, carriere_id, protected_dates=(), component='grade'):
-        """Recalculate existing months from the event date, including closed months."""
+        """Recalcule les mois existants depuis la date de l'événement — mois ouverts seulement.
+
+        Option C : un mois clôturé ne bouge plus ; seule la ligne modifiée
+        (``carriere_id``) peut être écrite même si son mois est clôturé.
+        """
         from sme_gend.services.sme_editing_policy import is_statut_ferme
         from sme_gend.services.sme_month_closure import canonical_sme_mois_yyyy_mm
         from sme_gend.services.mysql_import_period import last_day_of_month
@@ -985,7 +1042,7 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
                             (int(agent_id),))
                 careers = cur.fetchall()
                 columns = {
-                    'grade': ('grade_libelle', 'date_grade', 'ndecision'),
+                    'grade': ('grade_libelle', 'date_grade'),  # ndecision = engagement : hors grade
                     'diplome': ('diplome_libelle', 'date_obtention'),
                     'affectation': ('structure_code', 'fonction_libelle', 'subdivision_arme_libelle'),
                 }[component]
@@ -1000,13 +1057,18 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
                     # Restore its exact baseline when the event takes effect later.
                     if component == 'grade':
                         gid = self._resolve_grade_id(cur, before.grade or '')
-                        cur.execute('UPDATE carriere_situation SET grade_libelle=%s, grade_id=%s, date_grade=%s, ndecision=%s WHERE id=%s AND agent_id=%s',
-                                    (before.grade, gid, before.date_grade, before.ndecision, int(carriere_id), int(agent_id)))
+                        cur.execute('UPDATE carriere_situation SET grade_libelle=%s, grade_id=%s, date_grade=%s WHERE id=%s AND agent_id=%s',
+                                    (before.grade, gid, before.date_grade, int(carriere_id), int(agent_id)))
                     elif component == 'diplome':
                         cur.execute('UPDATE carriere_situation SET diplome_libelle=%s,date_obtention=%s WHERE id=%s',
                                     (before.diplome,parse_access_date(before.date_obtention),int(carriere_id)))
         for cid, raw_month, end in careers:
             month = canonical_sme_mois_yyyy_mm(raw_month)
+            if month and str(cid) != str(carriere_id) and is_statut_ferme(statuses.get(month) or ''):
+                if month >= target:
+                    from sme_gend.services.month_freeze import note_skipped
+                    note_skipped(month, component)
+                continue
             if month and month >= target:
                 cutoff = min(last_day_of_month(month),parse_access_date(end)) if parse_access_date(end) else last_day_of_month(month)
                 if cutoff >= effective_date:

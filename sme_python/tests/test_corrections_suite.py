@@ -73,14 +73,6 @@ def test_failed_identity_refresh_does_not_open_a_stale_identity():
         resolve_dossier_row(svc,SimpleNamespace(id='7'))
 
 
-def test_failed_conge_read_is_displayed_as_unavailable(monkeypatch):
-    from sme_gend.services.dashboard_service import build_conge_long_alert_kpi_card
-    monkeypatch.setattr('sme_gend.services.liste_generale_cache.get_liste_rows',MagicMock(side_effect=RuntimeError('SYNTHETIC')))
-    from sme_gend.config.settings import Settings
-    card=build_conge_long_alert_kpi_card(Settings(database_path=Path('unused')))
-    assert card is not None and 'Indisponible' in str(card)
-
-
 @pytest.fixture
 def app():
     from PySide6.QtWidgets import QApplication

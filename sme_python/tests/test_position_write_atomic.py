@@ -28,6 +28,9 @@ def synthetic_row():
 @pytest.fixture
 def editable_model(qapp, monkeypatch, tmp_path):
     monkeypatch.setattr("sme_gend.services.temporal_events.position_edit",lambda *a,**kw:nullcontext())
+    from sme_gend.services.position_change_undo import PositionState
+    monkeypatch.setattr("sme_gend.services.position_change_undo.capture_position_state",
+                        lambda settings, carriere_id: PositionState(1, {}, {}))
     model = _EditionModel()
     row = synthetic_row()
     settings = Settings(database_path=tmp_path / "unused.mdb", mysql_view_mois="2026-09")
@@ -96,25 +99,46 @@ def test_position_and_register_share_transaction_after_dialog(editable_model, fa
     assert len(errors) == int(fail) and len(saved) == int(not fail)
 
 
-@pytest.mark.parametrize("kind", ["ADMIN", "EXPECTATIVE", "Détaché", "Inst Mise Route", "Punis", "Prison MA", "Déserteur"])
+@pytest.mark.parametrize("kind", ["ADMIN", "Détaché", "Inst Mise Route", "Punis", "Prison MA", "Déserteur"])
 def test_prepared_additional_form_has_no_write_until_called(monkeypatch, kind):
     dialog = MagicMock()
     dialog.exec.return_value = QDialog.DialogCode.Accepted
     dialog.values.return_value = {"date_debut": date(2026, 9, 1)}
-    for name in ("conge_edit_dialog.CongeEditDialog", "agent_desertion_edit_dialog.AgentDesertionEditDialog", "position_admin_event_dialog.PositionAdminEventDialog"):
+    for name in ("conge_edit_dialog.CongeEditDialog", "agent_desertion_edit_dialog.AgentDesertionEditDialog"):
         monkeypatch.setattr("sme_gend.ui." + name, lambda *a, **kw: dialog)
     events = MagicMock()
     monkeypatch.setattr("sme_gend.services.agent_dossier_events_service.AgentDossierEventsService", lambda s: events)
     save_position = MagicMock()
     monkeypatch.setattr("sme_gend.services.position_admin_events.add_position_event", save_position)
     monkeypatch.setattr("sme_gend.config.liste_generale_scope.build_export_mois_context", lambda s: SimpleNamespace(export_mois="2026-09"))
+    # Punis / Instance de mise en route : fiche du module, écrite sur la ligne carrière.
+    sat = MagicMock()
+    sat.load_punitions.return_value = {}
+    sat.load_mises_en_route.return_value = {}
+    monkeypatch.setattr(prompts, "NumeriqueSatelliteRepository", lambda s: sat)
+    fiche_dialog = MagicMock()
+    fiche_dialog.exec.return_value = QDialog.DialogCode.Accepted
+    for name in ("PunitionFicheDialog", "MiseRouteFicheDialog"):
+        monkeypatch.setattr("sme_gend.ui.carriere_fiche_dialogs." + name, lambda *a, **kw: fiche_dialog)
+    # Détaché : fiche Access TabDetachement, écrite par write_detachment.
+    from sme_gend.services.detachement import DetachementFiche
+    monkeypatch.setattr("sme_gend.ui.detachement_dialog.DetachementDialog.run",
+                        classmethod(lambda cls, *a, **kw: DetachementFiche(date(2026, 9, 1), "DGFE")))
+    monkeypatch.setattr("sme_gend.services.detachement.sigle_suggestions", lambda s: [])
+    detach_write = MagicMock()
+    monkeypatch.setattr("sme_gend.services.detachement.write_detachment", detach_write)
     action = prompts.prompt_additional_position_for_row(None, object(), synthetic_row(), kind=kind, prepare_only=True)
+    detach_write.assert_not_called()
     events.add_conge.assert_not_called()
     events.add_desertion.assert_not_called()
     save_position.assert_not_called()
+    sat.save_punition.assert_not_called()
+    sat.save_mise_en_route.assert_not_called()
     assert callable(action)
     action()
-    target = events.add_conge if kind in ("ADMIN", "EXPECTATIVE") else events.add_desertion if kind == "Déserteur" else save_position
+    target = (events.add_conge if kind == "ADMIN" else events.add_desertion if kind == "Déserteur"
+              else sat.save_punition if kind in ("Punis", "Prison MA")
+              else sat.save_mise_en_route if kind == "Inst Mise Route" else detach_write)
     target.assert_called_once()
 
 

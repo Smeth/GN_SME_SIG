@@ -10,6 +10,7 @@ from typing import Any
 
 from sme_gend.models.liste_generale import ListeGeneraleRow
 from sme_gend.models.subdivision_flat import SubdivisionFlatRow
+from sme_gend.services.position_codes import canonical_position_label
 
 
 def _cf(s: str | None) -> str:
@@ -112,7 +113,7 @@ def _upsert_ref_grade(
 def _upsert_ref_padmin(
     cur: Any, libelle: str, compte_present: int, ordre_tri: int | None
 ) -> int:
-    lb = libelle.strip()
+    lb = canonical_position_label(libelle)
     cur.execute(
         """
         INSERT INTO ref_position_admin (libelle, compte_comme_present, ordre_tri)
@@ -264,7 +265,7 @@ def sync_tab_referentials_to_ref(cur: Any) -> RefEtlCache:
 
     cur.execute("SELECT libelle, compte_comme_present, ordre_tri FROM tab_padmin")
     for libelle, present, ordre in cur.fetchall():
-        lb = str(libelle or "").strip()
+        lb = canonical_position_label(str(libelle or ""))
         if not lb:
             continue
         rid = _upsert_ref_padmin(cur, lb, int(present or 0), ordre)
@@ -462,6 +463,17 @@ def _resolve_leaf_node_id(
     return None
 
 
+def _ref_position_with_same_code(cache: RefEtlCache, label: str) -> int | None:
+    """Position du référentiel ayant le même code métier que ``label`` (alias reconnu)."""
+    from sme_gend.services.position_codes import position_code
+
+    code = position_code(label)
+    if code is None:
+        return None
+    matches = {rid for rid, ref_label in cache.padmin_libelle_by_id.items() if position_code(ref_label) == code}
+    return matches.pop() if len(matches) == 1 else None
+
+
 def resolve_carriere_fk_ids(
     cur: Any,
     cache: RefEtlCache,
@@ -469,8 +481,15 @@ def resolve_carriere_fk_ids(
     *,
     flat_rows: list[SubdivisionFlatRow] | None = None,
     auto_create: bool = False,
+    create_missing_position: bool = False,
 ) -> dict[str, int | None]:
-    """Résout structure_id, grade_id, position_admin_id, fonction_id, subdivision_arme_id."""
+    """Résout structure_id, grade_id, position_admin_id, fonction_id, subdivision_arme_id.
+
+    Une position absente du référentiel n'est JAMAIS créée par une saisie ou une
+    maintenance (``auto_create`` ne concerne pas les positions) : l'identifiant reste
+    vide. Seul l'import du fichier Access (``create_missing_position``) peut ajouter
+    une position, puisqu'elle provient alors du fichier.
+    """
     struct_code = _norm_code(row.structure)
     structure_id = cache.structure_by_code.get(_cf(struct_code)) if struct_code else None
 
@@ -486,10 +505,15 @@ def resolve_carriere_fk_ids(
             cache.grade_libelle_by_id[grade_id] = gtxt
 
     padmin_id = None
-    pat = (row.position_admin or "").strip()
+    pat = canonical_position_label(row.position_admin)
     if pat:
         padmin_id = cache.padmin_by_libelle.get(_cf(pat))
-        if padmin_id is None and auto_create:
+        if padmin_id is None:
+            # Variante d'écriture d'une position existante (« Stage interne » → StageInterne) :
+            # rattachée à la position du référentiel, jamais dupliquée.
+            padmin_id = _ref_position_with_same_code(cache, pat)
+        if padmin_id is None and create_missing_position:
+            # Uniquement à l'import du fichier Access : la position vient du fichier.
             from sme_gend.padmin_present import infer_compte_comme_present
 
             padmin_id = _upsert_ref_padmin(cur, pat, int(infer_compte_comme_present(pat)), None)
@@ -546,6 +570,7 @@ def prepare_carriere_write_fields(
     *,
     flat_rows: list[SubdivisionFlatRow] | None = None,
     auto_create: bool = False,
+    create_missing_position: bool = False,
 ) -> dict[str, int | str | None]:
     """
     Résout les FK puis dérive les libellés depuis le référentiel (FK-first).
@@ -553,7 +578,8 @@ def prepare_carriere_write_fields(
     Les colonnes ``*_libelle`` / ``structure_code`` stockées reflètent le ref
     lorsque la FK est résolue ; sinon la saisie ``row`` est conservée.
     """
-    fk = resolve_carriere_fk_ids(cur, cache, row, flat_rows=flat_rows, auto_create=auto_create)
+    fk = resolve_carriere_fk_ids(cur, cache, row, flat_rows=flat_rows, auto_create=auto_create,
+                                 create_missing_position=create_missing_position)
     grade = (row.grade or "").strip() or None
     structure = (row.structure or "").strip() or None
     padmin = (row.position_admin or "").strip() or None
@@ -621,8 +647,14 @@ def load_ref_cache_from_db(cur: Any) -> RefEtlCache:
             cache.grade_libelle_by_id[int(rid)] = str(lib).strip()
     cur.execute("SELECT libelle, id FROM ref_position_admin")
     for lib, rid in cur.fetchall():
-        cache.padmin_by_libelle[_cf(str(lib))] = int(rid)
-        cache.padmin_libelle_by_id[int(rid)] = str(lib or "").strip()
+        label = str(lib or "").strip()
+        canonical = canonical_position_label(label)
+        key = _cf(canonical)
+        existing = cache.padmin_by_libelle.get(key)
+        if existing is None or label == canonical:
+            cache.padmin_by_libelle[key] = int(rid)
+        cache.padmin_by_libelle[_cf(label)] = int(rid)
+        cache.padmin_libelle_by_id[int(rid)] = label
     cur.execute("SELECT libelle, id FROM ref_fonction")
     for lib, rid in cur.fetchall():
         cache.fonction_by_libelle[_cf(str(lib))] = int(rid)

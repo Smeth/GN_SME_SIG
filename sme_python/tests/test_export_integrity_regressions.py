@@ -106,7 +106,7 @@ def test_complete_sme_has_selected_period_details_and_no_template_records(monkey
         original.close()
 
 
-def test_dpf_includes_all_control_positions_and_excludes_other_structures(monkeypatch, tmp_path):
+def test_dpf_preserves_template_and_keeps_all_positions_in_general_list(monkeypatch, tmp_path):
     from sme_gend.services.sme_dpf_excel_export import export_sme_dpf_workbook
     from sme_gend.services.sme_dpf_scope import filter_dpf_rows
     settings, rows, details = scenario(monkeypatch)
@@ -114,13 +114,15 @@ def test_dpf_includes_all_control_positions_and_excludes_other_structures(monkey
     target = tmp_path / "DPF.xlsx"
     export_sme_dpf_workbook(settings, target, bundle=SmeDpfBundle(mois="2026-09", liste_gnle=scoped))
     wb = load_workbook(target)
-    control = wb["V- CONTROLE SPECIAL DPF"]
-    assert control.max_row == 6
-    assert {control.cell(r, 10).value for r in range(4, 7)} == {"Mission", "CongéAdmin", "StageEx"}
-    assert wb["VI-STAGIAIRES"].max_row == 5
-    summary = wb["I- SITUATION NUMERIQUE DES EFF"]
-    assert summary.cell(8, summary.max_column).value == 6
-    assert sum(summary.cell(r, summary.max_column).value for r in range(9, summary.max_row)) == 6
-    assert "Feuil3" not in wb.sheetnames and "UPC9" not in wb.sheetnames
-    assert wb["LISTE GNLE"].max_row == 9
+    template = load_workbook(Path(__file__).resolve().parents[1]/'SME_DPF_MAI_2026.xlsx')
+    assert wb.sheetnames == template.sheetnames
+    general=wb['LISTE GNLE']
+    assert {general.cell(r,10).value for r in range(3,9)} == {row.position_admin for row in scoped}
+    assert {general.cell(r,2).value for r in range(3,9)} == {row.noms for row in scoped}
+    assert wb['V- CONTROLE SPECIAL DPF']['A1'].value == template['V- CONTROLE SPECIAL DPF']['A1'].value
+    cached=load_workbook(target,data_only=True)
+    assert cached['I- SITUATION NUMERIQUE DES EFF']['T17'].value == len(scoped)
+    cached.close();template.close()
+    assert wb['Feuil3'].sheet_state == 'hidden' and wb['UPC9'].sheet_state == 'hidden'
+    assert sum(isinstance(general.cell(r,1).value,(int,float)) for r in range(3,general.max_row+1)) == len(scoped)
     wb.close()

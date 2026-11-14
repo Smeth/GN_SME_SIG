@@ -54,7 +54,7 @@ def test_stage_interne_position_variants_trigger_stage_form(qapp) -> None:
     for value in ("Stage interne", "StageInterne", " STAGE   INTERNE "):
         assert satellite_kind(value) == "stage_interne"
         assert kind_requires_satellite_prompt("Présent", value) == "stage_interne"
-    assert padmin_label_for_kind("stage_interne") == "Stage interne"
+    assert padmin_label_for_kind("stage_interne") == "StageInterne"
 
 
 def test_stage_internal_satellite_uses_internal_type_code(monkeypatch) -> None:

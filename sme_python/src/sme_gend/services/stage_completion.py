@@ -66,12 +66,13 @@ def normalize_validated_stage_return(settings, agent_id, type_code, actual_date,
             start = parse_access_date(source.get('date_debut'))
             base_reference = f'sgi:auto:parcours_stage:{source_id}'
             return_reference = activity_return_reference('parcours_stage', source_id)
-            cur.execute('SELECT id FROM agent_position_event WHERE agent_id=%s AND date_debut<=%s '
-                        'AND (date_fin IS NULL OR date_fin>=%s) AND '
-                        "position_admin NOT IN ('Présent','Present') "
-                        'AND (reference_decision IS NULL OR reference_decision NOT IN (%s,%s)) LIMIT 1 FOR UPDATE',
+            cur.execute('SELECT id, position_admin FROM agent_position_event WHERE agent_id=%s AND date_debut<=%s '
+                        'AND (date_fin IS NULL OR date_fin>=%s) '
+                        'AND (reference_decision IS NULL OR reference_decision NOT IN (%s,%s)) FOR UPDATE',
                         (int(agent_id), end, end, base_reference, return_reference))
-            if cur.fetchone() is not None:
+            from sme_gend.services.position_codes import is_present_label
+            # « Présent » reconnu par son code (avec/sans accent, « Présent au corps »).
+            if any(not is_present_label(label) for _id, label in cur.fetchall()):
                 raise ValueError('Une autre activité est encore ouverte à la fin saisie. Sa position a été conservée.')
             if start is not None:
                 record_position(settings, agent_id, _event_position('parcours_stage', source), start, end,

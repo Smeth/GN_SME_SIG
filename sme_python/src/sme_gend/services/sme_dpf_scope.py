@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sme_gend.models.liste_generale import ListeGeneraleRow
+from sme_gend.services.position_codes import position_code
 from sme_gend.services.numerique_padmin import (
     PADMIN_DESERTEUR,
     PADMIN_MALADE,
@@ -88,17 +89,11 @@ def is_dpf_controle_attente(row: ListeGeneraleRow) -> bool:
 
 
 def is_dpf_controle_malade(row: ListeGeneraleRow) -> bool:
-    return _structure_code(row) == "CS-DPF" and _norm(row.position_admin).casefold() == PADMIN_MALADE.casefold()
+    return _structure_code(row) == "CS-DPF" and position_code(row.position_admin) == 'malade'
 
 
 def is_dpf_stagiaire(row: ListeGeneraleRow) -> bool:
-    p = _norm(row.position_admin).casefold()
-    return p in {
-        PADMIN_STAGE_LOCAL.casefold(),
-        PADMIN_STAGE_EX.casefold(),
-        "stageinterne",
-        "stage interne",
-    }
+    return position_code(row.position_admin) in {'stage_local','stage_ex','stage_interne'}
 
 
 def is_dpf_indisponible(row: ListeGeneraleRow) -> bool:
@@ -109,19 +104,20 @@ def is_dpf_indisponible(row: ListeGeneraleRow) -> bool:
 
 
 def indisponible_bucket(row: ListeGeneraleRow) -> str:
-    p = _norm(row.position_admin).casefold()
-    if p == PADMIN_MALADE.casefold():
-        return "malades"
-    if p == PADMIN_DESERTEUR.casefold():
-        return "deserteurs"
-    if p == PADMIN_MISSION.casefold():
-        return "missions"
-    if p in {"stageinterne", "stage interne"}:
-        return "stages_internes"
-    if p == PADMIN_STAGE_EX.casefold():
-        return "stages_etranger"
-    if p == PADMIN_STAGE_LOCAL.casefold():
-        return "stages_locaux"
-    if row_predicate_for_rubrique("conge_admin")(row) or row_predicate_for_rubrique("conge_exp")(row):
+    code = position_code(row.position_admin)
+    buckets = {'malade':'malades','deserteur':'deserteurs','mission':'missions',
+               'stage_interne':'stages_internes','stage_ex':'stages_etranger','stage_local':'stages_locaux'}
+    if code in buckets:
+        return buckets[code]
+    if row_predicate_for_rubrique("conge_admin")(row):
         return "conges"
     return "autres"
+
+
+def dpf_numeric_row(row: ListeGeneraleRow) -> int:
+    """Position row of the official matrix; every agent belongs to exactly one."""
+    if is_dpf_present(row):
+        return 7 if is_dpf_control_row(row) else 5
+    return {'deserteur':9,'inst_mr':10,'punis':11,'prison_ma':11,'malade':12,
+            'conge_admin':13,'mission':14,
+            'stage_local':16,'stage_ex':16,'stage_interne':16}.get(position_code(row.position_admin),6)

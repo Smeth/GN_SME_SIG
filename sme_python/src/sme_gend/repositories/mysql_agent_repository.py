@@ -41,6 +41,10 @@ from sme_gend.services.mysql_ref_etl import (
 # harmoniser avant LIKE pour éviter l'erreur 1267 avec la collation de session.
 _MYSQL_LIKE_COLLATE = "utf8mb4_unicode_ci"
 
+# Gain créé à la restauration d'une fiche retirée (pendant de la PERTE du retrait).
+REINTEGRATION_MOTIF = "REINTEGRATION"
+REINTEGRATION_OBSERV = "Réintégration (fiche restaurée)"
+
 
 def _sql_for_like_match(expr: str) -> str:
     return f"CONVERT({expr} USING utf8mb4) COLLATE {_MYSQL_LIKE_COLLATE}"
@@ -685,6 +689,20 @@ class MySQLAgentRepository(BaseMySQLRepository):
                 )
                 return [_row_to_liste(r) for r in cur.fetchall()]
 
+    def count_for_presence_mode(self, mode: str = "present", *, mois_ym: str | None = None) -> int:
+        """Count the same monthly population without loading personnel records."""
+        where_sql, _ = _padmin_where_clause((mode or "present").strip() or "present")
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                join, params = _carriere_join_sql(
+                    mois_ym if mois_ym is not None else self._scope_mois,
+                    settings=self._settings, cursor=cur)
+                cur.execute(
+                    f"SELECT COUNT(*) FROM agent a {join} "
+                    "LEFT JOIN ref_position_admin rpa ON rpa.id = c.position_admin_id "
+                    f"WHERE {where_sql}", params)
+                return int(cur.fetchone()[0])
+
     def fetch_distinct_padmin(self) -> list[str]:
         scope, scope_p = _carriere_scope_where(self._scope_mois, settings=self._settings)
         q = f"""
@@ -816,8 +834,12 @@ class MySQLAgentRepository(BaseMySQLRepository):
                         fields["subdivision_arme_id"],
                     ),
                 )
+                # MySQL compte les lignes *modifiées* : 0 est normal si les valeurs sont
+                # déjà identiques (projection datée passée avant). Seule l'absence est une erreur.
                 if cur.rowcount == 0:
-                    raise ValueError(f"Aucune ligne mise à jour pour carriere id = {pk!r}")
+                    cur.execute("SELECT 1 FROM carriere_situation WHERE id=%s", (pk,))
+                    if cur.fetchone() is None:
+                        raise ValueError(f"Aucune ligne mise à jour pour carriere id = {pk!r}")
 
     @atomic_repository_write()
     def insert_row(self, row: ListeGeneraleRow) -> str:
@@ -1133,6 +1155,68 @@ class MySQLAgentRepository(BaseMySQLRepository):
                     ),
                 )
                 return str(int(cur.lastrowid))
+
+    @atomic_repository_write(carriere_arg="career_id")
+    def record_reintegration_gain(self, career_id: str) -> bool:
+        """GAIN « REINTEGRATION » dans le mois de la carrière restaurée (sans doublon).
+
+        Pendant de la PERTE créée lors du retrait de la fiche : à appeler dans la même
+        transaction que la restauration. Renvoie True si le mouvement a été créé.
+        """
+        from sme_gend.repositories.gain_perte_repository import cdsme_from_mois_ym
+        from sme_gend.services.mysql_access_numerique_import import _clamp_mouvement_payload
+        from sme_gend.services.mysql_import_period import last_day_of_month, normalize_import_mois
+
+        pk = int(career_id)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT a.id, a.legacy_access_id, c.sme_periode_id, p.annee_mois,
+                           c.grade_libelle, a.noms
+                    FROM carriere_situation c
+                    INNER JOIN agent a ON a.id = c.agent_id
+                    INNER JOIN sme_periode p ON p.id = c.sme_periode_id
+                    WHERE c.id = %s
+                    """,
+                    (pk,),
+                )
+                found = cur.fetchone()
+                if not found:
+                    raise ValueError(f"Carrière restaurée introuvable (id = {pk!r}).")
+                agent_id, legacy_id, periode_id, raw_month, grade, noms = found
+                cur.execute(
+                    "SELECT 1 FROM mouvement_effectif WHERE agent_id=%s AND sme_periode_id=%s "
+                    "AND categorie_mouvement='GAIN' AND motif=%s LIMIT 1",
+                    (int(agent_id), int(periode_id), REINTEGRATION_MOTIF),
+                )
+                if cur.fetchone() is not None:
+                    return False
+                ym = normalize_import_mois(str(raw_month))
+                (identifiant_ligne, grade_snapshot, nom_snapshot, type_mouvement,
+                 categorie_mouvement, _motif, observation, cdsme_derive) = _clamp_mouvement_payload(
+                    objet="GAIN",
+                    observ=REINTEGRATION_OBSERV,
+                    grade=grade,
+                    nom=noms,
+                    cdsme=cdsme_from_mois_ym(ym),
+                    leg=str(legacy_id or "").strip() or str(agent_id),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO mouvement_effectif (
+                      sme_periode_id, agent_id, identifiant_ligne, grade_snapshot, nom_snapshot,
+                      type_mouvement, categorie_mouvement, motif, cdsme_derive, observ,
+                      date_reference
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    """,
+                    (
+                        int(periode_id), int(agent_id), identifiant_ligne, grade_snapshot, nom_snapshot,
+                        type_mouvement, categorie_mouvement, REINTEGRATION_MOTIF, cdsme_derive,
+                        observation, last_day_of_month(ym),
+                    ),
+                )
+                return True
 
     @atomic_repository_write(carriere_arg="row_id")
     def delete_row(self, row_id: str) -> None:
@@ -1563,8 +1647,10 @@ class MySQLAgentRepository(BaseMySQLRepository):
                                 (r.matricule_militaire or "").strip(),
                             )
                         car_ex_id = career_id_by_agent.get(aid)
+                        # Import du fichier Access : ses positions peuvent compléter le référentiel.
                         fields = prepare_carriere_write_fields(
-                            cur, cache, r, flat_rows=flat_rows, auto_create=True
+                            cur, cache, r, flat_rows=flat_rows, auto_create=True,
+                            create_missing_position=True,
                         )
                         params = (
                             fields["grade_libelle"],
@@ -1661,8 +1747,10 @@ class MySQLAgentRepository(BaseMySQLRepository):
                         )
                         aid = cur.lastrowid
                         track_agent(aid, leg, (r.matricule_militaire or "").strip())
+                        # Import du fichier Access : ses positions peuvent compléter le référentiel.
                         fields = prepare_carriere_write_fields(
-                            cur, cache, r, flat_rows=flat_rows, auto_create=True
+                            cur, cache, r, flat_rows=flat_rows, auto_create=True,
+                            create_missing_position=True,
                         )
                         cur.execute(
                             """

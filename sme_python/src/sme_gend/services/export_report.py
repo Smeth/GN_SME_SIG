@@ -24,7 +24,11 @@ def format_export_result_html(result: dict[str, Any]) -> str:
     stage_loc = counts.get("TabStageLocal", 0)
     stage_ex = counts.get("TabStageEx", 0)
     stage_interne = counts.get("TabStageInterne", 0)
-    conge = counts.get("TabConge", 0)
+    conge = counts.get("TabConge", 0) + counts.get("TabCongeAdmin", 0)
+    deserteur = counts.get("TabDeserteur", 0)
+    punition = counts.get("TabPunition", 0)
+    mise_route = counts.get("TabMiseRoute", 0)
+    detachement = counts.get("TabDetachement", 0)
     new_ids = int(result.get("new_legacy_ids") or 0)
 
     msg = (
@@ -35,8 +39,10 @@ def format_export_result_html(result: dict[str, Any]) -> str:
         f"Satellites : missions {mission}, malades {malade}, "
         f"stages loc. {stage_loc}, stages ext. {stage_ex}, stages internes {stage_interne}"
     )
-    if conge:
-        msg += f", congés {conge}"
+    for label, count in (("congés", conge), ("déserteurs", deserteur), ("punis", punition),
+                         ("mises en route", mise_route), ("détachés", detachement)):
+        if count:
+            msg += f", {label} {count}"
     msg += "."
 
     if new_ids:

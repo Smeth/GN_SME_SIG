@@ -361,7 +361,15 @@ class FonctionsView(QWidget):
         return True
 
     def _sync_actions(self) -> None:
-        st = evaluate_editing_state(self._service.settings)
+        if not self._view_data.is_ready() or self._loading:
+            from sme_gend.services.sme_editing_policy import SmeEditingState
+            st = SmeEditingState(True, "Données non actualisées : rechargez avant de modifier.", "", None, None)
+        else:
+            try:
+                st = evaluate_editing_state(self._service.settings)
+            except Exception:
+                from sme_gend.services.sme_editing_policy import SmeEditingState
+                st = SmeEditingState(True, "Vérification du mois indisponible : vérifiez la connexion puis rechargez.", "", None, None)
         locked = bool(st.locked) or not self._view_data.is_ready() or self._loading
         self._lock_banner.setVisible(bool(st.locked))
         if st.locked:
@@ -1064,9 +1072,13 @@ class _PostesVacantsTab(QWidget):
         self._sync_poste_actions()
 
     def _sync_poste_actions(self) -> None:
-        from sme_gend.services.sme_editing_policy import evaluate_editing_state
-
-        locked = bool(evaluate_editing_state(self._service.settings).locked) or self._stale or self._loading
+        locked = self._stale or self._loading
+        if not locked:
+            try:
+                locked = bool(evaluate_editing_state(self._service.settings).locked)
+            except Exception:
+                locked = True
+                self._status.setText("Vérification du mois indisponible : vérifiez la connexion puis rechargez.")
         self._btn_new.setEnabled(not locked)
         has_poste = self._selected_poste() is not None
         poste=self._selected_poste()

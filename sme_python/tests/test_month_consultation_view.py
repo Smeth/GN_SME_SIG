@@ -28,3 +28,8 @@ def test_closed_month_always_filtered() -> None:
         consultation_mois=None,
         month_is_closed=True,
     )
+
+
+def test_consultation_without_an_open_work_month_still_filters():
+    assert should_filter_liste_for_display_mois(
+        '2026-09', operational_mois='', consultation_mois='2026-09', month_is_closed=False)

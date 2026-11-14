@@ -71,6 +71,8 @@ def _project_rows_with_progress(settings, rows, components_by_agent, *, after, e
     with MySQLConnection(settings).connect() as conn:
         with conn.cursor() as cur:
             cache, flat = load_ref_cache_from_db(cur), load_subdiv_flat_rows(cur)
+            from sme_gend.services.month_freeze import closed_period_ids, note_skipped
+            closed = closed_period_ids(cur)  # Option C : un mois clôturé ne bouge plus.
             for component in families:
                 table, stamp = specs[component]
                 for offset in range(0, len(aids), 500):
@@ -90,6 +92,9 @@ def _project_rows_with_progress(settings, rows, components_by_agent, *, after, e
             changes = []
             for index, row in enumerate(rows, 1):
                 aid = int(row['agent_id'])
+                if row.get('sme_periode_id') is not None and int(row['sme_periode_id']) in closed:
+                    note_skipped(_month(row['annee_mois']), 'projection')
+                    continue
                 cutoff = min(last_day_of_month(_month(row['annee_mois'])),
                              parse_access_date(row.get('date_fin')) or date.max)
                 fields = {}

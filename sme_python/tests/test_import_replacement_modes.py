@@ -2,7 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pytest
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QDialogButtonBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox
 
 from sme_gend.services import import_replacement as service
 from sme_gend.ui import import_mois_dialog as ui
@@ -21,6 +21,7 @@ def test_import_options_select_mode_and_default_to_preservation(monkeypatch, pre
         combo = dialog.findChild(QComboBox, 'importReplacementMode')
         assert combo.currentData() is True
         combo.setCurrentIndex(0 if preserve else 1)
+        dialog.findChild(QCheckBox, 'confirmImportMonth').setChecked(True)
         dialog.show()
         app.processEvents()
         assert dialog.grab().save(str(tmp_path / 'import_modes.png'))
@@ -28,7 +29,7 @@ def test_import_options_select_mode_and_default_to_preservation(monkeypatch, pre
         dialog.findChild(QDialogButtonBox).accepted.emit()
         return dialog.result()
     monkeypatch.setattr(QDialog, 'exec', execute)
-    assert ui.pick_import_options().preserve_manual is preserve
+    assert ui.pick_import_options(default_ym='2026-09').preserve_manual is preserve
 
 
 def test_full_mode_requires_admin(monkeypatch):
@@ -63,7 +64,7 @@ def test_wizard_preview_and_mode_reach_the_importer(monkeypatch, tmp_path, prese
               (('carriere_situation', 10), ('parcours_stage', 4)))
     monkeypatch.setattr(wizard.QFileDialog, 'getOpenFileName', lambda *a: (str(path), ''))
     monkeypatch.setattr('sme_gend.services.access_odbc.preflight_access_file', lambda *a, **kw: (True, 'OK'))
-    monkeypatch.setattr(wizard, 'pick_import_options', lambda *a: ui.ImportOptions('2026-09', False, None, preserve))
+    monkeypatch.setattr(wizard, 'pick_import_options', lambda *a, **kw: ui.ImportOptions('2026-09', False, None, preserve))
     monkeypatch.setattr('sme_gend.services.mysql_bundle_import.preview_access_import', lambda *a: {'counts': {}, 'warnings': []})
     monkeypatch.setattr(service, 'preview_import_replacement', lambda *a, **kw: preview)
     monkeypatch.setattr(wizard, 'run_with_progress', lambda p, t, label, fn: fn())

@@ -269,6 +269,26 @@ def _ensure_mysql_migrations_unlocked(settings: Settings) -> None:
     mc = MySQLConnection(settings)
     alters = [
         "ALTER TABLE agent_desertion ADD COLUMN reference_dossier VARCHAR(256) DEFAULT NULL",
+        # Fiche punition / détention (Access TabPunition) et lieu de congé (TabCongeAdmin).
+        "ALTER TABLE carriere_situation ADD COLUMN punition_lieu_detention VARCHAR(256) DEFAULT NULL",
+        "ALTER TABLE carriere_situation ADD COLUMN punition_motif TEXT",
+        "ALTER TABLE carriere_situation ADD COLUMN punition_peine VARCHAR(256) DEFAULT NULL",
+        # Fiche « Instance de mise en route » (Access TabMiseRoute : OBS).
+        "ALTER TABLE carriere_situation ADD COLUMN mise_route_destination VARCHAR(256) DEFAULT NULL",
+        "ALTER TABLE carriere_situation ADD COLUMN mise_route_date DATE DEFAULT NULL",
+        "ALTER TABLE carriere_situation ADD COLUMN mise_route_reference VARCHAR(256) DEFAULT NULL",
+        "ALTER TABLE carriere_situation ADD COLUMN mise_route_obs TEXT",
+        "ALTER TABLE agent_conge ADD COLUMN lieu VARCHAR(256) DEFAULT NULL",
+        # Fiche détachement = Access TabDetachement : Autorite (organisme d'accueil),
+        # Lieu (ville), RefNds (référence) et DateDet (date). import_lot_id marque
+        # les fiches reprises d'un fichier Access.
+        "ALTER TABLE agent_position_event ADD COLUMN autorite VARCHAR(255) DEFAULT NULL",
+        "ALTER TABLE agent_position_event ADD COLUMN import_lot_id BIGINT DEFAULT NULL",
+        # Période de stage telle que saisie dans Access (DateDebutFin) : conservée à part,
+        # jamais réécrite par l'enregistrement d'une fiche ; « observation » reste la note.
+        "ALTER TABLE parcours_stage ADD COLUMN periode_access VARCHAR(256) DEFAULT NULL",
+        # Dates de congé facultatives (congé connu sans dates : rattaché au mois SME).
+        "ALTER TABLE agent_conge MODIFY date_debut DATE DEFAULT NULL",
         "ALTER TABLE parcours_stage ADD COLUMN session VARCHAR(256) DEFAULT NULL",
         """
         ALTER TABLE agent_diplome

@@ -299,37 +299,6 @@ def build_gain_perte_kpi_cards(
     )
 
 
-def build_conge_long_alert_kpi_card(settings: Settings) -> DashboardKpiCard | None:
-    """Carte alerte : congés en cours depuis plus de 30 jours."""
-    from sme_gend.repositories.liste_generale_repository import ListeGeneraleRepository
-    from sme_gend.repositories.numerique_satellite_repository import NumeriqueSatelliteRepository
-    from sme_gend.services.conge_duration_alerts import (
-        CONGE_ALERT_MIN_DAYS,
-        count_long_duration_conges,
-    )
-    from sme_gend.services.liste_generale_cache import get_liste_rows
-
-    try:
-        liste = ListeGeneraleRepository(settings)
-        rows = get_liste_rows(settings, liste.fetch_all)
-        conges = NumeriqueSatelliteRepository(settings).load_latest_conges_for_period()
-        n = count_long_duration_conges(rows, conges, settings)
-    except Exception:
-        return DashboardKpiCard(
-            "conge_long_alert", "Congés longue durée", "Indisponible",
-            "Lecture impossible — actualisez pour réessayer", "alert",
-        )
-    if n <= 0:
-        return None
-    return DashboardKpiCard(
-        "conge_long_alert",
-        f"Congés > {CONGE_ALERT_MIN_DAYS} j.",
-        _fmt_int(n),
-        "Congés en cours — voir l'onglet Alertes",
-        "alert",
-    )
-
-
 def build_career_alerts_kpi_card(
     settings: Settings,
     *,
@@ -544,9 +513,6 @@ class DashboardService:
         )
         if career_alerts_card is not None:
             main_kpi = main_kpi + (career_alerts_card,)
-        conge_alert_card = build_conge_long_alert_kpi_card(self._data_settings)
-        if conge_alert_card is not None:
-            main_kpi = main_kpi + (conge_alert_card,)
 
         # --- Gains & Pertes du mois actif (gains & pertes) ---
         mois_actif = (getattr(export_ctx, "mois_actif", None) or "").strip()

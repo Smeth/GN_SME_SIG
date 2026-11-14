@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Callable
+from datetime import date
 from sme_gend.services.temporal_events import position_edit
 from sme_gend.repositories.monthly_write_guard import UNSET
 
@@ -153,7 +154,7 @@ def additional_position_kind(position_admin: str | None) -> str | None:
     from sme_gend.services.position_admin_events import POSITION_LABELS
 
     conge_type = padmin_to_conge_type(position_admin)
-    if conge_type in ("ADMIN", "EXPECTATIVE"):
+    if conge_type == "ADMIN":
         return conge_type
     normalized = " ".join((position_admin or "").casefold().split())
     if normalized == "déserteur":
@@ -162,44 +163,101 @@ def additional_position_kind(position_admin: str | None) -> str | None:
 
 
 def prompt_additional_position_for_row(parent, settings, row, *, kind, prepare_only=False):
-    if kind in ("ADMIN", "EXPECTATIVE"):
+    if kind == "ADMIN":  # CongéAdmin = Congé : un seul type de congé.
         options = {"prepare_only": True} if prepare_only else {}
-        if kind == "ADMIN":
-            return prompt_admin_conge_for_row(parent, settings, row, **options)
-        return prompt_admin_conge_for_row(parent, settings, row, type_code=kind, **options)
+        return prompt_admin_conge_for_row(parent, settings, row, **options)
 
     from sme_gend.services.agent_dossier_events_service import AgentDossierEventsService
-    from sme_gend.services.position_admin_events import add_position_event
-    from sme_gend.config.liste_generale_scope import build_export_mois_context
     from sme_gend.ui.agent_desertion_edit_dialog import AgentDesertionEditDialog
-    from sme_gend.ui.position_admin_event_dialog import PositionAdminEventDialog
 
     try:
         key = row.satellite_join_key()
         if not key:
             raise ValueError("Identifiant de liaison du dossier manquant.")
-        if kind == "Déserteur":
-            dlg = AgentDesertionEditDialog(parent)
-            dlg.setWindowTitle(f"Désertion — {row.noms or key}")
-        else:
-            dlg = PositionAdminEventDialog(parent, position_admin=kind, agent_label=row.noms or key)
+        if kind in ("Punis", "Prison MA", "Inst Mise Route"):
+            # Même fiche que les modules « Malades & punis » / « Instance de mise en route »
+            # (portée par la ligne carrière du mois), au lieu d'une fiche générique
+            # invisible dans ces modules.
+            return _prompt_carriere_fiche(parent, settings, row, kind=kind, prepare_only=prepare_only)
+        if kind == "Détaché":
+            return _prompt_detachement(parent, settings, row, prepare_only=prepare_only)
+        if kind != "Déserteur":
+            raise ValueError(f"Position {kind} sans fiche complémentaire.")
+        dlg = AgentDesertionEditDialog(parent)
+        dlg.setWindowTitle(f"Désertion — {row.noms or key}")
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return False
         values = dict(dlg.values())
-        if kind == "Déserteur":
-            def write_position(target_row=None):
-                target_key = target_row.satellite_join_key() if target_row is not None else key
-                AgentDossierEventsService(settings).add_desertion(target_key, **values)
-        else:
-            mois = build_export_mois_context(settings).export_mois
-            def write_position(target_row=None):
-                target_key = target_row.satellite_join_key() if target_row is not None else key
-                add_position_event(settings, target_key, position_admin=kind, mois_sme=mois, **values)
+
+        def write_position(target_row=None):
+            target_key = target_row.satellite_join_key() if target_row is not None else key
+            AgentDossierEventsService(settings).add_desertion(target_key, **values)
         if prepare_only:
             return write_position
         write_position()
     except Exception as exc:
         QMessageBox.warning(parent, kind, f"Enregistrement dans le dossier impossible :\n{exc}")
+        return False
+    return True
+
+
+def _prompt_detachement(parent, settings, row, *, prepare_only=False):
+    """Fiche détachement (champs Access TabDetachement) ; la ligne devient Détaché / DETACHE."""
+    from sme_gend.services.detachement import default_detachment_date, sigle_suggestions, write_detachment
+    from sme_gend.ui.detachement_dialog import DetachementDialog
+
+    fiche = DetachementDialog.run(
+        parent, agent_label=row.noms or row.satellite_join_key() or str(row.id),
+        default_date=default_detachment_date(settings), sigles=sigle_suggestions(settings),
+        intro="Comme dans Access : la structure passe à DETACHE et la subdivision "
+              "prend le sigle de l'organisme d'accueil.")
+    if fiche is None:
+        return False
+
+    def write(target_row=None):
+        write_detachment(settings, target_row or row, fiche)
+    if prepare_only:
+        return write
+    try:
+        from sme_gend.services.personnel_service import _personnel_write
+        with _personnel_write(settings):
+            write()
+    except Exception as exc:
+        QMessageBox.warning(parent, "Détaché", f"Enregistrement du détachement impossible :\n{exc}")
+        return False
+    return True
+
+
+def _prompt_carriere_fiche(parent, settings, row, *, kind, prepare_only=False):
+    """Fiche Punis / Instance de mise en route du mois, écrite sur la ligne carrière."""
+    from sme_gend.ui.carriere_fiche_dialogs import MiseRouteFicheDialog, PunitionFicheDialog
+
+    sat = NumeriqueSatelliteRepository(settings)
+    carriere_id = str(row.id or "").strip()
+    punis = kind != "Inst Mise Route"
+    existing = None
+    if carriere_id.isdigit():
+        loaded = (sat.load_punitions([carriere_id]) if punis else sat.load_mises_en_route([carriere_id]))
+        existing = loaded.get(carriere_id)
+    label = row.noms or row.satellite_join_key() or carriere_id
+    dlg = (PunitionFicheDialog(parent, agent_label=label, existing=existing) if punis
+           else MiseRouteFicheDialog(parent, agent_label=label, existing=existing))
+    if dlg.exec() != QDialog.DialogCode.Accepted:
+        return False
+    fiche = dlg.value()
+
+    def write_fiche(target_row=None):
+        target_id = str((target_row or row).id or "").strip()
+        if not target_id.isdigit():
+            raise ValueError("Ligne carrière du mois introuvable : fiche non enregistrée.")
+        (sat.save_punition if punis else sat.save_mise_en_route)(target_id, fiche)
+
+    if prepare_only:
+        return write_fiche
+    try:
+        write_fiche()
+    except Exception as exc:
+        QMessageBox.warning(parent, kind, f"Enregistrement de la fiche impossible :\n{exc}")
         return False
     return True
 
@@ -237,6 +295,7 @@ def bulk_apply_mission_or_stage(
     parent: QWidget,
     settings: Settings,
     rows: list[ListeGeneraleRow],
+    *, successful_ids: set[str] | None = None,
 ) -> tuple[int, list[str]] | None:
     """
     Dialogue masse → mise à jour padmin + fiche satellite pour chaque ligne.
@@ -260,36 +319,46 @@ def bulk_apply_mission_or_stage(
     new_padmin = padmin_label_for_kind(kind)
     from sme_gend.services.personnel_service import PersonnelService
 
-    personnel = PersonnelService(settings)
-    ok = 0
-    errs: list[str] = []
-    from dataclasses import replace
+    from sme_gend.ui.bg_task import run_with_determinate_progress
 
-    for row in rows:
-        join_key = row.satellite_join_key()
-        if not join_key:
-            errs.append(f"{row.noms or row.id}: identifiant liaison vide")
-            continue
-        updated = replace(row, position_admin=new_padmin)
-        try:
-            from sme_gend.services.personnel_service import _personnel_write
-            with _personnel_write(settings), position_edit(settings,row):
-                personnel.update_personnel(
-                    row, updated, edit_motif="Affectation groupée de position administrative.",
-                )
-                _apply_form(sat, join_key, form, expected=snapshots[kind].get(join_key))
-            ok += 1
-        except Exception as exc:
-            if getattr(exc, "committed", False):
+    def work(report):
+        personnel = PersonnelService(settings)
+        ok = 0
+        errs: list[str] = []
+        from dataclasses import replace
+
+        for number, row in enumerate(rows, 1):
+            report(f"Enregistrement de l'agent {number} / {len(rows)}")
+            join_key = row.satellite_join_key()
+            if not join_key:
+                errs.append(f"{row.noms or row.id}: identifiant liaison vide")
+                continue
+            updated = replace(row, position_admin=new_padmin)
+            try:
+                from sme_gend.services.personnel_service import _personnel_write
+                with _personnel_write(settings), position_edit(settings,row):
+                    personnel.update_personnel(
+                        row, updated, edit_motif="Affectation groupée de position administrative.",
+                    )
+                    _apply_form(sat, join_key, form, expected=snapshots[kind].get(join_key))
                 ok += 1
-                errs.append(f"{row.noms or row.id}: {exc}")
-            else:
-                errs.append(f"{row.noms or row.id}: enregistrement annulé : {exc}")
-    if ok:
-        from sme_gend.services.liste_generale_cache import invalidate_liste_cache
+                if successful_ids is not None:
+                    successful_ids.add(row.id)
+            except Exception as exc:
+                if getattr(exc, "committed", False):
+                    ok += 1
+                    if successful_ids is not None:
+                        successful_ids.add(row.id)
+                    errs.append(f"{row.noms or row.id}: {exc}")
+                else:
+                    errs.append(f"{row.noms or row.id}: enregistrement annulé : {exc}")
+        if ok:
+            from sme_gend.services.liste_generale_cache import invalidate_liste_cache
 
-        invalidate_liste_cache(settings)
-    return ok, errs
+            invalidate_liste_cache(settings)
+        return ok, errs
+
+    return run_with_determinate_progress(parent, 'Affectation groupée', len(rows), work)
 
 
 def prompt_satellite_bulk_shared(

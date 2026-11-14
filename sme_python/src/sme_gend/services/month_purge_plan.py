@@ -94,7 +94,10 @@ def month_purge_plan(pid, ym, *, imported_only=False, target_period_ids=None):
             elif table == "mouvement_effectif":
                 pred += " AND d.import_lot_id IS NOT NULL"
             else:
-                pred += " AND COALESCE(d.source_ligne_legacy, '') NOT LIKE '%%:saisie:%%' AND (d.import_lot_id IS NOT NULL OR d.source_ligne_legacy IS NOT NULL)"
+                # Seules les lignes d'un import (lot renseigné) sont retirées. Les fiches
+                # saisies dans les écrans portent l'identifiant de l'agent sans lot : les
+                # inclure faisait disparaître les saisies malgré « conserver les saisies ».
+                pred += " AND d.import_lot_id IS NOT NULL"
         plans.append(PurgeItem(table, pred, (pid,)))
     # Les situations saisies manuellement résistent au retrait des seuls imports.
     plans.extend((PurgeItem("agent_position_event", "TRIM(REPLACE(d.mois_sme, '-', '')) = %s" + (" AND 1=0" if imported_only else ""), (ym.replace('-', ''),)),

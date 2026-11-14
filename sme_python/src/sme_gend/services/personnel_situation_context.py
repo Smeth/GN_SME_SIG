@@ -1,14 +1,15 @@
-"""Résumé lecture seule — stage, mission, détachement, maladie (synthèse dossier)."""
+"""Résumé lecture seule — congé, stage, mission, détachement et maladie."""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import date
 
 _LOG = logging.getLogger(__name__)
 
 from sme_gend.config.settings import Settings
-from sme_gend.models.agent_evenement import AgentMissionRow, AgentStageRow
+from sme_gend.models.agent_evenement import AgentCongeRow, AgentMissionRow, AgentStageRow
 from sme_gend.models.liste_generale import ListeGeneraleRow
 from sme_gend.models.numerique_satellite import MaladeDetail, MissionDetail, StageDetail
 from sme_gend.repositories.numerique_satellite_repository import NumeriqueSatelliteRepository
@@ -121,14 +122,57 @@ def build_situation_en_cours(
     """
     Champs pour la carte « Situation en cours » (dossier → Synthèse).
 
-    Priorité : position satellite (mission, stage, malade) puis périmètre détaché.
+    Le périmètre détaché est prioritaire : la structure DETACHE peut rester
+    renseignée pendant une mission ou un stage temporaire.
     """
+    if in_detaches_scope(row):
+        return _build_detache_situation(row, settings)
+    from sme_gend.services.agent_conge_service import padmin_to_conge_type
+
+    conge_type = padmin_to_conge_type(row.position_admin)
+    if conge_type is not None:
+        return _build_conge_situation(row, settings, conge_type)
     kind = satellite_kind(row.position_admin)
     if kind is not None:
         return _build_satellite_situation(row, settings, kind)
-    if in_detaches_scope(row):
-        return _build_detache_situation(row, settings)
+    if satellite_kind(row.position_admin) is None:
+        from sme_gend.services.position_codes import position_code
+        code = position_code(row.position_admin)
+        if code == "detache":
+            return _build_detache_situation(row, settings)
+        if code in ("punis", "prison_ma", "inst_mr"):
+            return _build_carriere_fiche_situation(row, settings, punis=code != "inst_mr")
     return None
+
+
+def _build_carriere_fiche_situation(row: ListeGeneraleRow, settings: Settings, *, punis: bool) -> SituationEnCours:
+    """Fiche du mois Punis (lieu, motif, peine) ou Instance de mise en route — même fiche que les modules."""
+    fields: list[tuple[str, str]] = [("Position administrative", _disp(row.position_admin))]
+    sat = _safe_sat_repo(settings)
+    carriere_id = str(row.id or "").strip()
+    fiche = None
+    if sat is not None and carriere_id.isdigit():
+        try:
+            loaded = sat.load_punitions([carriere_id]) if punis else sat.load_mises_en_route([carriere_id])
+            fiche = loaded.get(carriere_id)
+        except Exception:
+            _LOG.debug("Fiche du mois indisponible pour la synthèse", exc_info=True)
+    module = "Malades & punis" if punis else "Instance de mise en route"
+    if punis:
+        values = [("Lieu de détention", fiche.lieu_detention if fiche else None),
+                  ("Motif", fiche.motif if fiche else None),
+                  ("Peine", fiche.peine if fiche else None)]
+    else:
+        day = fiche.date_mise_route.strftime("%d/%m/%Y") if fiche and fiche.date_mise_route else None
+        values = [("Destination", fiche.destination if fiche else None),
+                  ("Date de mise en route", day),
+                  ("Référence", fiche.reference if fiche else None),
+                  ("Observation", fiche.observation if fiche else None)]
+    if not any(v for _label, v in values):
+        fields.append(("Détail", f"Fiche non renseignée — à compléter dans le module « {module} »."))
+        return SituationEnCours(fields=fields, missing_satellite_detail=True)
+    fields.extend((label, _disp(v)) for label, v in values)
+    return SituationEnCours(fields=fields, missing_satellite_detail=False)
 
 
 def section_title() -> str:
@@ -151,6 +195,71 @@ def _safe_events(settings: Settings) -> AgentDossierEventsService | None:
         return None
 
 
+def _conge_for_position(
+    rows: list[AgentCongeRow],
+    conge_type: str,
+    reference_date: date,
+) -> AgentCongeRow | None:
+    from sme_gend.services.conge_movement_rows import parse_row_date as _parse_row_date
+
+    candidates = []
+    for conge in rows:
+        if conge.type_conge != conge_type:
+            continue
+        debut = _parse_row_date(conge.date_debut)
+        if debut is not None and debut <= reference_date:
+            candidates.append((debut, conge))
+    if not candidates:
+        return None
+    ongoing = [
+        item
+        for item in candidates
+        if (fin := _parse_row_date(item[1].date_fin)) is None or fin >= reference_date
+    ]
+    return max(ongoing or candidates, key=lambda item: item[0])[1]
+
+
+def _build_conge_situation(
+    row: ListeGeneraleRow,
+    settings: Settings,
+    conge_type: str,
+) -> SituationEnCours:
+    from sme_gend.services.agent_conge_service import CONGE_TYPE_LABELS
+    from sme_gend.services.conge_movement_rows import reference_date_for_conges
+
+    join_key = str(row.satellite_join_key() or "").strip()
+    reference_date = reference_date_for_conges(settings)
+    fields: list[tuple[str, str]] = [
+        ("Position administrative", _disp(row.position_admin)),
+        ("Type de congé", CONGE_TYPE_LABELS.get(conge_type, conge_type)),
+    ]
+    events = _safe_events(settings)
+    conge = None
+    if events and join_key:
+        try:
+            conge = _conge_for_position(
+                events.conges(join_key),
+                conge_type,
+                reference_date,
+            )
+        except Exception:
+            _LOG.debug("Lecture congé indisponible pour la synthèse", exc_info=True)
+    if conge is None:
+        fields.append(
+            ("Détail", "Période de congé introuvable — vérifier l’onglet « Dossier complet »."),
+        )
+        return SituationEnCours(fields=fields, missing_satellite_detail=True)
+
+    fields.extend(
+        [
+            ("Date de début", _disp(conge.date_debut)),
+            ("Date de fin prévue", _disp(conge.date_fin)),
+            ("Durée prévue (jours)", _disp(conge.quota_jours)),
+        ]
+    )
+    return SituationEnCours(fields=fields, missing_satellite_detail=False)
+
+
 def _build_satellite_situation(
     row: ListeGeneraleRow,
     settings: Settings,
@@ -160,7 +269,7 @@ def _build_satellite_situation(
     sat = _safe_sat_repo(settings)
     events = _safe_events(settings)
     label = _KIND_LABEL.get(kind, kind)
-    fields: list[tuple[str, str]] = [("Situation", label)]
+    fields: list[tuple[str, str]] = [("Position administrative", label)]
     missing = False
 
     if kind == "mission":
@@ -215,7 +324,7 @@ def _build_satellite_situation(
                 dates = " — ".join(
                     p for p in (_disp(dossier.date_debut), _disp(dossier.date_fin)) if p != "—"
                 ) or "—"
-                fields[0] = ("Situation", type_label)
+                fields[0] = ("Position administrative", type_label)
                 fields.extend(
                     [
                         ("Nature du stage", _disp(dossier.nature)),
@@ -310,8 +419,24 @@ def _build_detache_situation(row: ListeGeneraleRow, settings: Settings) -> Situa
 
     struct_orig = format_structure_display(row.structure, structures) or _disp(row.structure)
 
+    from sme_gend.config.liste_generale_scope import resolve_liste_view_mois
+    from sme_gend.services.detachement import detachement_for_month
+    month = resolve_liste_view_mois(settings)
+    fiche = None
+    if month:
+        try:
+            fiche = detachement_for_month(settings, row.satellite_join_key(), month)
+        except Exception:
+            _LOG.debug("Lecture de la fiche détachement indisponible", exc_info=True)
+
+    # Mêmes informations que la fiche Access TabDetachement.
     fields: list[tuple[str, str]] = [
-        ("Situation", "Détaché"),
+        ("Position administrative", "Détaché"),
+        ("DateDet", _disp(fiche.date_detachement.strftime("%d/%m/%Y")
+                          if fiche and fiche.date_detachement else None)),
+        ("Autorite", _disp(fiche.autorite if fiche else None)),
+        ("Lieu", _disp(fiche.lieu if fiche else None)),
+        ("RefNds", _disp(fiche.reference if fiche else None)),
         ("Sigle (subdivision)", _disp(sigle)),
         ("Unité de détachement", unite),
         ("Structure (liste générale)", struct_orig),
@@ -321,6 +446,6 @@ def _build_detache_situation(row: ListeGeneraleRow, settings: Settings) -> Situa
     from sme_gend.services.detaches_service import detache_ecart_remarque
 
     rem = detache_ecart_remarque(row)
-    if rem:
+    if rem and not fiche:
         fields.append(("Contrôle", rem))
     return SituationEnCours(fields=fields, missing_satellite_detail=False)

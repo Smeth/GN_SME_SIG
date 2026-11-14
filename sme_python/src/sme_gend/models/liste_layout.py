@@ -20,6 +20,7 @@ class SectionBlock:
     # Ordre des libellés SubArme (legacy) ; préférer subdivision_rsa_order.
     subdivision_order: list[str] | None = None
     subdivision_rsa_order: list[int] | None = None
+    subdivision_parents: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -31,6 +32,7 @@ class SectionBlock:
             "group_by_subdivision": self.group_by_subdivision,
             "subdivision_order": self.subdivision_order,
             "subdivision_rsa_order": self.subdivision_rsa_order,
+            "subdivision_parents": self.subdivision_parents,
         }
 
     @classmethod
@@ -60,6 +62,8 @@ class SectionBlock:
             group_by_subdivision=bool(d.get("group_by_subdivision", True)),
             subdivision_order=sub_order,
             subdivision_rsa_order=rsa_order,
+            subdivision_parents={str(k): str(v) for k, v in d.get('subdivision_parents', {}).items()}
+                if isinstance(d.get('subdivision_parents'), dict) else None,
         )
 
 

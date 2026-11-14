@@ -38,7 +38,7 @@ _DOSSIER_FIELDS = frozenset(
         "date_obtention",
         "grade",
         "date_grade",
-        "ndecision",
+        # « ndecision » = N° de décision d'engagement : propre à la carrière, hors dossier.
         "structure",
         "fonction",
         "subdivision_arme",
@@ -126,14 +126,14 @@ def sync_dossier_after_personnel_save(
         )
         dossier_touched = True
 
-    if ("grade" in changes or "date_grade" in changes or "ndecision" in changes) and _norm(
-        after.grade
-    ):
+    if ("grade" in changes or "date_grade" in changes) and _norm(after.grade):
+        # Le N° de décret/arrêté du grade est saisi à part (set_current_grade_decree) ;
+        # le N° de décision d'engagement de la carrière n'est jamais recopié ici.
         repo.record_list_saisie_passation(
             agent_id,
             grade_libelle=after.grade or "",
             date_passation=_grade_date_from_row(after, ym),
-            ndecision=_norm(after.ndecision),
+            ndecision=None,
             obs=obs,
         )
         dossier_touched = True
@@ -176,7 +176,7 @@ def sync_dossier_after_personnel_save(
                 repo.apply_dated_grade(agent_id,before,min(dates),carriere_id=carriere_id,component='diplome',protected_dates=dates)
             else:
                 components.add('diplome')
-        if {'grade', 'date_grade', 'ndecision'}.intersection(changes):
+        if {'grade', 'date_grade'}.intersection(changes):
             repo.apply_dated_grade(agent_id, before, _grade_date_from_row(after, ym), carriere_id=carriere_id)
         if {'structure', 'fonction', 'subdivision_arme'}.intersection(changes):
             components.add('affectation')
@@ -189,5 +189,11 @@ def sync_dossier_after_personnel_save(
         invalidate_liste_cache(settings)
 
     if before.position_admin != after.position_admin:
+        from sme_gend.services.position_codes import position_code
+        if position_code(before.position_admin) == "malade" and position_code(after.position_admin) != "malade":
+            # L'agent quitte « Malade » : sa fiche maladie ouverte est clôturée (veille du
+            # mois de la nouvelle position), quel que soit l'écran du changement.
+            from sme_gend.services.malade_auto_close import close_open_malades
+            close_open_malades(settings, agent_id, first_day_of_month(ym))
         from sme_gend.services.temporal_events import plain_position_change
         plain_position_change(settings,before,after)

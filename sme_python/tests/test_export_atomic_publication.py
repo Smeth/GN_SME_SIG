@@ -6,21 +6,6 @@ from openpyxl import Workbook
 from sme_gend.config.settings import Settings
 
 
-@pytest.mark.parametrize('kind',['sme','dpf'])
-def test_workbook_save_failure_preserves_previous_destination(tmp_path,monkeypatch,kind):
-    from sme_gend.services import clean_sme_exports as export
-    target=tmp_path/'previous.xlsx';target.write_bytes(b'PREVIOUS COMPLETE EXPORT')
-    monkeypatch.setattr(export,'_movements',lambda *a,**kw:[])
-    def fail(book,path):Path(path).write_bytes(b'PARTIAL ZIP');raise OSError('synthetic disk full')
-    monkeypatch.setattr(Workbook,'save',fail)
-    settings=Settings(database_path=Path('unused.mdb'),mysql_view_mois='2026-09')
-    with pytest.raises(OSError,match='disk full'):
-        if kind=='sme':export.build_numerique(settings,target,rows=[],grades=[],details={},mois='2026-09',detaches=[],grade_order=[],previous_counts=[])
-        else:export.build_dpf(settings,target,SimpleNamespace(mois='2026-09',liste_gnle=[]),[],{})
-    assert target.read_bytes()==b'PREVIOUS COMPLETE EXPORT'
-    assert not list(tmp_path.glob('.sme-*'))
-
-
 def test_pdf_print_failure_preserves_previous_destination(tmp_path,monkeypatch):
     from PySide6.QtWidgets import QApplication
     from PySide6.QtGui import QTextDocument

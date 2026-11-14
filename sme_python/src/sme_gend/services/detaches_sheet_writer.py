@@ -29,14 +29,6 @@ def _sort_persons(
     return sort_liste_rows_like_ui(rows, list(grades), settings)
 
 
-def _fmt_date_grade(row: ListeGeneraleRow) -> str | None:
-    dg = row.date_grade
-    if dg:
-        return dg.strftime("%d/%m/%Y")
-    ds = (row.date_service or "").strip()
-    return ds or None
-
-
 def _structure_sort_key(
     entry: DetachesStructureEntry,
     sigle_presidence: str,
@@ -63,6 +55,10 @@ def fill_detache_sheet(
     """
     opt = cfg.options
     from sme_gend.services.export_progress import export_rows
+    fiches = {}
+    if settings is not None:
+        from sme_gend.services.detachement import fiches_by_row_id
+        fiches = fiches_by_row_id(settings, detaches)
     gmap = grade_abbrev_map or {}
     if not gmap and grades:
         from sme_gend.services.excel_style_helpers import build_grade_abbrev_map, grade_to_abbrev
@@ -136,11 +132,14 @@ def fill_detache_sheet(
             local_n += 1
             write_literal_cell_value(ws, row, 1, global_n)
             write_literal_cell_value(ws, row, 2, local_n)
-            write_literal_cell_value(ws, row, 3, opt.lieu_defaut)
+            fiche = fiches.get(str(r.id))
+            # Lieu et date = fiche détachement (Access Lieu / DateDet) ; jamais la date de grade.
+            write_literal_cell_value(ws, row, 3, (fiche.lieu if fiche and fiche.lieu else opt.lieu_defaut))
             write_literal_cell_value(ws, row, 4, grade_to_abbrev(r.grade, gmap) if gmap else r.grade)
             write_literal_cell_value(ws, row, 5, r.noms)
             write_literal_cell_value(ws, row, 6, r.ndecision)
-            write_literal_cell_value(ws, row, 7, _fmt_date_grade(r))
+            write_literal_cell_value(ws, row, 7, fiche.date_detachement.strftime("%d/%m/%Y")
+                                     if fiche and fiche.date_detachement else None)
             apply_row_styles(ws, row, style_data, col_start=1)
             row += 1
 

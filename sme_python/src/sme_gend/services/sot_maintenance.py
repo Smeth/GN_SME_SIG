@@ -264,6 +264,8 @@ def project_carriere_from_dossier_batch(
             else:
                 cur.execute("SELECT id, agent_id FROM carriere_situation ORDER BY id")
             rows = cur.fetchall()
+            from sme_gend.services.month_freeze import drop_frozen_careers
+            rows = drop_frozen_careers(settings, rows)  # Option C : mois clôturés intacts.
             # Chargé une seule fois pour tout le lot (au lieu d'une relecture complète
             # du référentiel par agent) : sur plusieurs centaines d'agents, c'était le
             # principal facteur d'un import qui pouvait prendre des dizaines de minutes.
@@ -550,6 +552,8 @@ def _project_carriere_ids(
     from sme_gend.services.liste_generale_cache import invalidate_liste_cache
     from sme_gend.services.mysql_ref_etl import load_ref_cache_from_db, load_subdiv_flat_rows
 
+    from sme_gend.services.month_freeze import drop_frozen_careers
+    rows = drop_frozen_careers(settings, rows)  # Option C : mois clôturés intacts.
     if not rows:
         return 0
     repo = MySQLAgentDossierRepository(settings)

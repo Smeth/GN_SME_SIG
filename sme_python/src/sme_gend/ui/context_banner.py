@@ -186,28 +186,28 @@ class ContextBanner(QFrame):
         pal = theme_palette()
         if view_mois and operational and view_mois != operational:
             self._lbl_mois.setText(
-                f"<b>Affichage :</b> {_format_mois_fr(view_mois)} "
+                f"<b>Mois consulté :</b> {_format_mois_fr(view_mois)} "
             )
         else:
             self._lbl_mois.setText(
-                f"<b>Période :</b> {_format_mois_fr(view_mois or operational)}"
+                f"<b>Mois consulté :</b> {_format_mois_fr(view_mois or operational)}"
             )
 
         mois = operational
         if view_mois and view_mois != mois:
             self._lbl_source.setText(
                 f"<span style='color:{pal.get('warning', '#e65100')};'>"
-                f"<b>Archive</b> · actif : {_format_mois_fr(mois)}</span>"
+                f"<b>Mois de travail :</b> {_format_mois_fr(mois)}</span>"
             )
         elif view_mois:
             self._lbl_source.setText(
                 f"<span style='color:{pal.get('success', '#2e7d32')};'>"
-                f"<b>Source :</b> MySQL · mois affiché</span>"
+                f"<b>Mois de travail :</b> {_format_mois_fr(mois)}</span>"
             )
         else:
             self._lbl_source.setText(
                 f"<span style='color:{pal.get('info', '#1565c0')};'>"
-                f"<b>Source :</b> mois ouvert</span>"
+                f"<b>Mois de travail :</b> {_format_mois_fr(mois)}</span>"
             )
         if st is None:
             self._lbl_lock.setText(
@@ -216,7 +216,7 @@ class ContextBanner(QFrame):
         elif st.locked:
             self._lbl_lock.setText(
                 f"<span style='color:{pal['error']};'><b>Saisie bloquée</b> — "
-                f"{st.tabsme_statut or 'Fermé'}</span>"
+                f"{st.tabsme_statut or 'Période indisponible'}</span>"
             )
         elif st.tabsme_statut:
             self._lbl_lock.setText(
@@ -229,3 +229,7 @@ class ContextBanner(QFrame):
 
         for lbl in (self._lbl_mois, self._lbl_source, self._lbl_mysql, self._lbl_lock):
             lbl.setTextFormat(Qt.TextFormat.RichText)
+        self._lbl_lock.setToolTip(
+            f"État de saisie du mois consulté : {view_mois or operational or 'non défini'}.\n"
+            + (st.detail if st is not None else "État indisponible.")
+        )

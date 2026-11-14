@@ -37,6 +37,7 @@ class _DeletedPersonnelModel:
     HEADERS = (
         "Date (UTC)",
         "Nom",
+        "Structure",
         "Motif sortie",
         "Mat. mil.",
         "Mat. solde",
@@ -59,6 +60,7 @@ class _DeletedPersonnelModel:
                 (
                     (e.ts_utc or "")[:19].replace("T", " "),
                     e.display_name,
+                    (row.structure if row else "") or "",
                     e.loss_motif or "—",
                     (row.matricule_militaire if row else "") or "",
                     (row.matricule_solde if row else "") or "",
@@ -124,7 +126,10 @@ class DeletedPersonnelPanel(QGroupBox):
         self._btn_restore.setObjectName("primaryButton")
         self._btn_restore.clicked.connect(self._on_restore)
 
+        from sme_gend.ui.structure_filter import make_structure_filter
+        self._filter_structure = make_structure_filter(lambda *_: self._apply_structure_filter())
         btn_row = QHBoxLayout()
+        btn_row.addWidget(self._filter_structure)
         btn_row.addWidget(self._btn_refresh)
         btn_row.addWidget(self._btn_restore)
         btn_row.addStretch()
@@ -167,7 +172,14 @@ class DeletedPersonnelPanel(QGroupBox):
             QMessageBox.warning(self, "Fiches retirées de la liste", str(exc))
             entries = []
         self._entries = entries
-        self._model.set_entries(entries)
+        self._apply_structure_filter()
+
+    def _apply_structure_filter(self) -> None:
+        from sme_gend.ui.structure_filter import refresh_structure_filter, structure_matches
+        selected = refresh_structure_filter(
+            self._filter_structure, (e.row.structure for e in self._entries if e.row))
+        self._model.set_entries([e for e in self._entries
+                                 if structure_matches(e.row.structure if e.row else None, selected)])
         self._rebuild_table_view()
 
     def _rebuild_table_view(self) -> None:
@@ -185,10 +197,8 @@ class DeletedPersonnelPanel(QGroupBox):
         idxs = self._table.selectionModel().selectedRows()
         if not idxs:
             return None
-        row = idxs[0].row()
-        if 0 <= row < len(self._entries):
-            return self._entries[row]
-        return None
+        # Ligne du tableau affiché (filtré par structure), pas de la liste complète.
+        return self._model.entry_at(idxs[0].row())
 
     def _on_restore(self) -> None:
         from sme_gend.services.auth_guard import require_permission
@@ -249,9 +259,14 @@ class DeletedPersonnelPanel(QGroupBox):
         except Exception as exc:
             QMessageBox.critical(self, "Restauration", str(exc))
             return
+        gain_note = (
+            "\n\nGain « Réintégration » ajouté dans Gains & pertes pour ce mois."
+            if getattr(self._service, "last_restore_gain_created", False)
+            else "\n\nUn gain « Réintégration » existait déjà pour ce mois : aucun doublon créé."
+        )
         QMessageBox.information(
             self,
             "Restauration",
-            f"Fiche restaurée : {name}\nNouvel id carrière : {new_id}",
+            f"Fiche restaurée : {name}\nNouvel id carrière : {new_id}{gain_note}",
         )
         self.reload()

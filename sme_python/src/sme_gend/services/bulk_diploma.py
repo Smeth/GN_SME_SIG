@@ -12,6 +12,7 @@ class BulkDiplomaResult:
     duplicate_agents: int = 0
     errors: list[str] = field(default_factory=list)
     details: list[str] = field(default_factory=list)
+    successful_row_ids: set[str] = field(default_factory=set)
 
 
 def add_bulk_diploma(settings, rows, values, report=lambda message: None, *, permission='effectifs.edition'):
@@ -48,6 +49,7 @@ def add_bulk_diploma(settings, rows, values, report=lambda message: None, *, per
                 aid = service.agent_id_for_row(row)
                 if aid in seen:
                     result.duplicate_agents += 1
+                    result.successful_row_ids.add(row.id)
                     continue
                 if lock_agent(settings, agent_id=aid) is None:
                     raise ValueError('Agent introuvable. Actualisez la liste.')
@@ -55,6 +57,7 @@ def add_bulk_diploma(settings, rows, values, report=lambda message: None, *, per
                 same = find_identical_diploma(diplomas, values)
                 did = same.id if same else service.add_diplome(row, **values)
             seen.add(aid)
+            result.successful_row_ids.add(row.id)
             if same:
                 result.existing += 1
                 result.details.append(f'{label} : diplôme déjà présent, données existantes conservées.')
@@ -68,6 +71,7 @@ def add_bulk_diploma(settings, rows, values, report=lambda message: None, *, per
                 result.details.append(f'{label} : {explanation}.')
         except CommittedMirrorError:
             seen.add(aid)
+            result.successful_row_ids.add(row.id)
             if same:
                 result.existing += 1
             else:

@@ -105,3 +105,32 @@ def test_modal_position_prompt_does_not_reenter_on_focus_loss(app):
     assert prompts == ['Mission']
     assert model._rows[0].position_admin == 'Présent'
     view.close()
+
+
+@pytest.mark.parametrize('proxy', [False, True])
+@pytest.mark.parametrize('accept', [False, True])
+def test_grade_selection_opens_prompt_once_without_enter(app, proxy, accept):
+    from datetime import datetime
+    model = _EditionModel()
+    model.load([_row()], None, ['MDL', 'ADC'], [], [], [])
+    model._persist_update = Mock()
+    model.grade_nomination_prompt = Mock(return_value=datetime(2026, 11, 9) if accept else None)
+    view = QTableView()
+    display = QSortFilterProxyModel() if proxy else model
+    if proxy:
+        display.setSourceModel(model)
+    view.setModel(display)
+    view.setItemDelegate(_EditionDelegate(model, view))
+    view.show()
+    view.edit(display.index(0, _COL_IDX['grade']))
+    app.processEvents()
+    editor = view.findChild(QComboBox)
+    editor.setCurrentIndex(editor.findText('ADC'))
+    model.grade_nomination_prompt.assert_not_called()
+    editor.activated.emit(editor.currentIndex())
+    for _ in range(3):
+        app.processEvents()
+    assert model.grade_nomination_prompt.call_count == 1
+    assert model._rows[0].grade == ('ADC' if accept else 'MDL')
+    assert model._persist_update.call_count == (1 if accept else 0)
+    view.close()

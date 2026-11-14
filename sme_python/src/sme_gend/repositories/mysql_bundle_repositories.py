@@ -90,6 +90,9 @@ def _gain_row_from_mouvement(r: tuple) -> GainPerteRow:
         date_reference=date_str,
         movement_id=mid,
         write_token=(mid, str(r[9])) if mid is not None and len(r) > 9 and r[9] is not None else None,
+        # Structure de l'agent dans le mois du mouvement (sinon sa dernière structure
+        # connue avant) : sert au filtre par structure du module Gains & pertes.
+        structure_code=_str(r[10]) if len(r) > 10 else None,
     )
 
 
@@ -330,7 +333,14 @@ class MySQLGainPerteRepository(BaseMySQLRepository):
                COALESCE(m.categorie_mouvement, m.type_mouvement),
                m.cdsme_derive,
                COALESCE(NULLIF(TRIM(m.observ), ''), m.motif),
-               p.annee_mois, m.date_reference, m.id, {MOVEMENT_REVISION_SQL}
+               p.annee_mois, m.date_reference, m.id, {MOVEMENT_REVISION_SQL},
+               (SELECT c.structure_code FROM carriere_situation c
+                  JOIN sme_periode cp ON cp.id = c.sme_periode_id
+                 WHERE c.agent_id = m.agent_id
+                 ORDER BY (c.sme_periode_id = m.sme_periode_id) DESC,
+                          (cp.annee_mois <= COALESCE(p.annee_mois, cp.annee_mois)) DESC,
+                          cp.annee_mois DESC
+                 LIMIT 1) AS structure_code
         FROM mouvement_effectif m
         INNER JOIN agent a ON a.id = m.agent_id
         LEFT JOIN sme_periode p ON p.id = m.sme_periode_id

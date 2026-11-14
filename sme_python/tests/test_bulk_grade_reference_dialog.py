@@ -18,6 +18,7 @@ def test_group_grade_dialog_passes_optional_reference(monkeypatch):
     model._rows=[SimpleNamespace(grade='MDL'),SimpleNamespace(grade='MDL')]
     model.bulk_set_grade.return_value=(2,0,[])
     parent._model=model
+    parent._run_bulk_edit=lambda method, *args, **kwargs: getattr(model, method)(*args, **kwargs)
     parent._lbl_status=Mock()
     parent._bulk_result_message=lambda *args:'saved'
     parent._update_count=Mock()
@@ -48,11 +49,17 @@ def test_grade_and_reference_share_one_undo_entry():
     model.load([row],None,[],[],[],[])
     model._persist_update=lambda *a:None
     model._after_db_mutation=lambda:None
+    decrees=[]
+    model._write_grade_decree=lambda r,ref:decrees.append((r.grade,ref)) or True
+    engagement=row.ndecision
     count,unchanged,errors=model.bulk_set_grade([0],'ADM',datetime(2026,9,1),reference='OG 42')
     assert (count,unchanged,errors)==(1,0,[])
     assert len(model._undo_stack)==1
     entry=model._undo_stack[0]
-    assert entry.field=='grade' and entry.extra_new['ndecision']=='OG 42'
+    # Le décret de nomination va dans la passation du dossier, pas dans le N° d'engagement.
+    assert entry.field=='grade' and 'ndecision' not in entry.extra_new
     assert entry.extra_new['date_grade']==datetime(2026,9,1)
+    assert decrees==[('ADM','OG 42')]
+    assert model._rows[0].ndecision==engagement
     app.processEvents()
 

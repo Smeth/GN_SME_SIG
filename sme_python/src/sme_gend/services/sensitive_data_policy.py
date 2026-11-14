@@ -57,7 +57,7 @@ SENSITIVE_FIELD_LABELS_FR: dict[str, str] = {
     "matricule_solde": "Matricule solde",
     "date_grade": "Date de grade",
     "date_service": "Date d'entrée en service",
-    "ndecision": "N° décision",
+    "ndecision": "N° décision d'engagement",
     "diplome": "Diplôme (liste)",
     "date_obtention": "Date d'obtention diplôme",
     "ordre_tri": "Ordre de tri",

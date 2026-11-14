@@ -46,6 +46,7 @@ from sme_gend.ui.navigation_pages import (
     PAGE_STAGES,
     PAGE_MISSIONS,
     PAGE_DESERTION,
+    PAGE_MISE_ROUTE,
     PAGE_CONGES,
     PAGE_STRUCTURES,
 )
@@ -64,6 +65,7 @@ _KPI_PAGE_MAP: dict[str, int] = {
     "mission": PAGE_MISSIONS,
     "malade": PAGE_MALADE_PUNIS,
     "deserteur": PAGE_DESERTION,
+    "inst_mr": PAGE_MISE_ROUTE,
     "stage_local": PAGE_STAGES,
     "stage_ex": PAGE_STAGES,
     "stage_interne": PAGE_STAGES,
@@ -73,7 +75,6 @@ _KPI_PAGE_MAP: dict[str, int] = {
     "gains_mois": PAGE_GAIN_PERTE,
     "pertes_mois": PAGE_GAIN_PERTE,
     "career_alerts": PAGE_CAREER_ALERTS,
-    "conge_long_alert": PAGE_CONGES,
 }
 
 _KPI_ICON_META: dict[str, tuple[QStyle.StandardPixmap, str]] = {
@@ -96,7 +97,6 @@ _KPI_ICON_META: dict[str, tuple[QStyle.StandardPixmap, str]] = {
     "gains_mois": (QStyle.StandardPixmap.SP_ArrowDown, "#e8f5e9"),
     "pertes_mois": (QStyle.StandardPixmap.SP_ArrowUp, "#fff8e1"),
     "career_alerts": (QStyle.StandardPixmap.SP_MessageBoxWarning, "#ffe0b2"),
-    "conge_long_alert": (QStyle.StandardPixmap.SP_MessageBoxWarning, "#ffccbc"),
 }
 
 
@@ -547,16 +547,7 @@ class DashboardStatsPanel(QWidget):
             page = _KPI_PAGE_MAP.get(kpi.kpi_id)
             on_click = None
             if self._navigate_to_page and page is not None:
-                if kpi.kpi_id == "conge_long_alert":
-                    def _open_conges_alerts(p=page) -> None:
-                        from sme_gend.ui.views.conges_view import CongesView
-
-                        CongesView.request_alerts_tab()
-                        self._navigate_to_page(p)
-
-                    on_click = _open_conges_alerts
-                else:
-                    on_click = lambda p=page: self._navigate_to_page(p)
+                on_click = lambda p=page: self._navigate_to_page(p)
             return _dash_kpi_card(self, kpi, on_click=on_click, emphasized=emphasized)
 
         for i, kpi in enumerate(essential):

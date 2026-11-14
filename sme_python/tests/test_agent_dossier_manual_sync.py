@@ -111,8 +111,19 @@ def test_sync_passation_on_grade_change(monkeypatch) -> None:
     assert len(repo.passations) == 1
     assert repo.passations[0]["grade_libelle"] == "ADC"
     assert repo.passations[0]["date_passation"] == date(2020, 3, 15)
-    assert repo.passations[0]["ndecision"] == "22/GR"
+    # ndecision de la liste = N° de décision d'ENGAGEMENT : il n'est pas recopié dans la
+    # passation (le décret du grade est saisi à part, set_current_grade_decree).
+    assert repo.passations[0]["ndecision"] is None
     assert repo.sync_calls == [(7, "100")]
+
+
+def test_engagement_decision_change_does_not_touch_grade_history(monkeypatch) -> None:
+    repo = _FakeDossierRepo()
+    _patch_sync(monkeypatch, repo)
+    before = _row(grade="ADC", date_grade=date(2020, 3, 15), ndecision="ANCIEN ENG")
+    after = _row(grade="ADC", date_grade=date(2020, 3, 15), ndecision="NOUVEL ENG")
+    sync_dossier_after_personnel_save(object(), before, after)
+    assert repo.passations == []
 
 
 def test_sync_affectation_on_structure_change(monkeypatch) -> None:

@@ -6,7 +6,7 @@ import sys
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QWidget
 
 from sme_gend.models.numerique_satellite import MaladeDetail
@@ -34,8 +34,51 @@ def test_malade_and_punis_tables_do_not_open_inline_text_editors(qapp):
 
     assert view._tbl_malade.editTriggers() == QTableWidget.EditTrigger.NoEditTriggers
     assert view._tbl_punis.editTriggers() == QTableWidget.EditTrigger.NoEditTriggers
+    assert view._tbl_malade.selectionMode() == QTableWidget.SelectionMode.ExtendedSelection
+    assert view._tbl_punis.selectionMode() == QTableWidget.SelectionMode.ExtendedSelection
     assert view._btn_p_reset.text() == "Remettre à Présent (cochés)"
     assert "cochées" in view._btn_p_reset.toolTip() or "coch" in view._btn_p_reset.toolTip()
+
+
+def test_malade_and_punis_row_multi_selection_targets_all_selected_rows(qapp):
+    view = MaladePunisView.__new__(MaladePunisView)
+    QWidget.__init__(view)
+    view._malade_checked = set()
+    view._punis_checked = set()
+    view._malade_details = {}
+    view._malade_rows = []
+    view._punis_rows = []
+    view._can_edit = True
+    view._test_tabs = [view._build_malade_tab(), view._build_punis_tab()]
+
+    view._tbl_malade.setRowCount(2)
+    view._tbl_punis.setRowCount(2)
+    for row, key in enumerate(("agent-1", "agent-2")):
+        item = QTableWidgetItem(key)
+        item.setData(Qt.ItemDataRole.UserRole, key)
+        view._tbl_malade.setItem(row, 0, item)
+        item = QTableWidgetItem(key)
+        item.setData(Qt.ItemDataRole.UserRole, key)
+        from sme_gend.ui.views.malade_punis_view import _PUNIS_COL_ID
+
+        view._tbl_punis.setItem(row, _PUNIS_COL_ID, item)
+
+    for table in (view._tbl_malade, view._tbl_punis):
+        selection = table.selectionModel()
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        selection.select(table.model().index(0, 0), flags)
+        selection.select(table.model().index(1, 0), flags)
+
+    assert len(view._tbl_malade.selectionModel().selectedRows()) == 2
+    assert len(view._tbl_punis.selectionModel().selectedRows()) == 2
+    assert view._malade_target_keys() == ["agent-1", "agent-2"]
+    assert view._selected_malade_key() is None
+    assert view._punis_target_ids() == ["agent-1", "agent-2"]
+    assert not view._btn_m_save.isEnabled()
+    assert not view._btn_m_del.isEnabled()
+    assert not view._btn_p_save.isEnabled()
+    assert view._btn_p_apply.isEnabled()
+    assert view._btn_p_reset.isEnabled()
 
 
 @pytest.mark.parametrize("reload_fails", [False, True])

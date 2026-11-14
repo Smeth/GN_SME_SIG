@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFormLayout, QGroupBox, QLabel, QWidget
+from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
 
 from sme_gend.config.settings import Settings
 from sme_gend.models.liste_generale import ListeGeneraleRow
@@ -13,31 +13,49 @@ from sme_gend.services.personnel_situation_context import (
 )
 
 
-def situation_en_cours_groupbox(
+def situation_en_cours_card(
     row: ListeGeneraleRow,
     settings: Settings | None,
     parent: QWidget | None = None,
-) -> QGroupBox | None:
-    """Groupe formulaire lecture seule, ou ``None`` si aucune situation particulière."""
+) -> QFrame | None:
+    """Carte de synthèse lecture seule, ou ``None`` sans situation particulière."""
     if settings is None:
         return None
     situation = build_situation_en_cours(row, settings)
     if situation is None:
         return None
 
-    gb = QGroupBox(section_title(), parent)
-    gb.setObjectName("PersonnelSituationEnCours")
-    form = QFormLayout(gb)
-    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+    card = QFrame(parent)
+    card.setObjectName("DossierSectionCard")
+    layout = QVBoxLayout(card)
+    layout.setSpacing(10)
+    layout.setContentsMargins(16, 14, 16, 16)
 
-    for label, value in situation.fields:
-        lbl = QLabel(f"{label} :")
-        lbl.setObjectName("PersonnelSituationLabel")
+    title = QLabel(section_title())
+    title.setObjectName("DossierSectionTitle")
+    layout.addWidget(title)
+
+    separator = QFrame()
+    separator.setObjectName("DossierSectionSep")
+    separator.setFrameShape(QFrame.Shape.HLine)
+    layout.addWidget(separator)
+
+    grid = QGridLayout()
+    grid.setVerticalSpacing(4)
+    grid.setHorizontalSpacing(24)
+    columns = 3
+    for index, (label, value) in enumerate(situation.fields):
+        row_index, column = divmod(index, columns)
+        lbl = QLabel(label)
+        lbl.setObjectName("DossierFieldLabel")
         val = QLabel(value or "—")
         val.setWordWrap(True)
         val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        val.setObjectName("PersonnelSituationValue")
-        form.addRow(lbl, val)
+        val.setObjectName("DossierFieldValue")
+        grid.addWidget(lbl, row_index * 2, column)
+        grid.addWidget(val, row_index * 2 + 1, column)
+    for column in range(columns):
+        grid.setColumnStretch(column, 1)
+    layout.addLayout(grid)
 
-    return gb
+    return card

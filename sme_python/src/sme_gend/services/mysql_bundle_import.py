@@ -148,6 +148,7 @@ def copy_referentials_and_satellites_to_mysql(
 
     ensure_mysql_schema(mysql_settings)
     counts: dict[str, int] = {}
+    conge_admin_details: dict[str, tuple[str | None, str | None]] = {}
     ac = AccessConnection(access_settings)
     mc = MySQLConnection(mysql_settings)
 
@@ -194,16 +195,12 @@ def copy_referentials_and_satellites_to_mysql(
                                 break
                         from sme_gend.services.active_month_guard import preserved_import_period
                         preserved_import_period(conn,ym,codsme=codsme_hint,statut=statut_hint,selected_month=ym)
-                        for sr in sme_rows:
-                            ym_row = canonical_sme_mois_yyyy_mm(sr.mois or "")
-                            if ym_row:
-                                preserved_import_period(conn,ym_row,codsme=sr.codsme,statut=sr.statut,selected_month=ym)
-                                scur.execute(
-                                    "SELECT id FROM sme_periode WHERE annee_mois=%s", (ym_row,)
-                                )
-                                pr = scur.fetchone()
-                                if pr:
-                                    cache.periode_by_ym[ym_row] = int(pr[0])
+                        # TabSme is the source file's calendar, not a set of
+                        # imported snapshots. Only the selected month is loaded.
+                        scur.execute("SELECT id FROM sme_periode WHERE annee_mois=%s", (ym,))
+                        pr = scur.fetchone()
+                        if pr:
+                            cache.periode_by_ym[ym] = int(pr[0])
                     except Exception as e:
                         raise RuntimeError("Import annulé : les périodes SME de l'archive n'ont pas pu être vérifiées.") from e
 
@@ -220,9 +217,11 @@ def copy_referentials_and_satellites_to_mysql(
                         sync_operational_tabs=sync_operational_tabs,
                         counts=counts,
                         warnings=warnings,
+                        conge_admin_details=conge_admin_details,
                     )
 
-    out: dict[str, Any] = {"counts": counts, "warnings": warnings}
+    out: dict[str, Any] = {"counts": counts, "warnings": warnings,
+                           "conge_admin_details": conge_admin_details}
     if cache is not None:
         out["ref_cache"] = cache
     return out
@@ -239,14 +238,18 @@ def _import_agent_satellites(
     sync_operational_tabs: bool,
     counts: dict[str, int],
     warnings: list[str],
+    conge_admin_details: dict[str, tuple[str | None, str | None]] | None = None,
 ) -> None:
     """Missions / maladies / … — à appeler APRÈS la liste générale (agents présents)."""
+    if conge_admin_details is None:
+        conge_admin_details = {}
     stage_counts = import_stages_from_access(
         scur,
         pull,
         mois=mois,
         sme_periode_id=sme_periode_id,
         import_lot_id=import_lot_id,
+        warnings=warnings,
     )
     counts.update(stage_counts)
 
@@ -271,6 +274,25 @@ def _import_agent_satellites(
         import_lot_id=import_lot_id,
         replace_all=sync_operational_tabs,
     )
+    from sme_gend.services.mysql_access_numerique_import import (
+        import_mises_en_route_from_access,
+        import_punitions_from_access,
+        read_conge_admin_details_from_access,
+    )
+
+    counts["carriere_punition"] = import_punitions_from_access(
+        scur, pull, sme_periode_id=sme_periode_id
+    )
+    counts["carriere_mise_route"] = import_mises_en_route_from_access(
+        scur, pull, sme_periode_id=sme_periode_id
+    )
+    from sme_gend.services.mysql_access_numerique_import import import_detachements_from_access
+
+    counts["agent_detachement"] = import_detachements_from_access(
+        scur, pull, mois=mois, sme_periode_id=sme_periode_id, import_lot_id=import_lot_id
+    )
+    # Appliqué après la synchronisation des congés (position CongéAdmin).
+    conge_admin_details.update(read_conge_admin_details_from_access(pull))
 
     mouvement_diagnostics: dict[str, int] = {}
     counts["mouvement_effectif"] = import_mouvements_from_access(
@@ -568,6 +590,7 @@ def _run_mysql_bundle_with_progress(access_settings, mysql_st, *, original_acces
                 cur,
                 sme_periode_id=periode_id,
                 import_lot_id=lot_id,
+                access_details=sat.get("conge_admin_details") or {},
             )
     operation.finish('conges', detail=f'{conge_padmin:,} congé(s) synchronisé(s)')
     operation.start('duplicates')

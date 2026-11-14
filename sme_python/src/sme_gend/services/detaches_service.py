@@ -204,8 +204,15 @@ class DetachesService:
 
     def fetch_detaches(self) -> list[ListeGeneraleRow]:
         from sme_gend.services.liste_generale_cache import cached_liste_rows
+        from sme_gend.services.detachement import fiches_by_row_id
+        from dataclasses import replace
 
         rows = [r for r in cached_liste_rows(self._settings) if in_detaches_scope(r)]
+        fiches = fiches_by_row_id(self._settings, rows)
+        # « Réf. note » = RefNds de la fiche détachement (Access TabDetachement), jamais le
+        # N° de décision d'engagement de la liste générale.
+        rows = [replace(row, ndecision=fiches[str(row.id)].reference if str(row.id) in fiches else None)
+                for row in rows]
         return sorted(rows, key=_sort_key_detaches)
 
     def distinct_sigles_with_counts(self) -> list[tuple[str, int]]:

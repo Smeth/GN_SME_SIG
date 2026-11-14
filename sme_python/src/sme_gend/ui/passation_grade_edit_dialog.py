@@ -57,7 +57,7 @@ class PassationGradeEditDialog(QDialog):
         form = QFormLayout()
         form.addRow("Grade *", self._grade)
         form.addRow("Date de passation", self._date)
-        form.addRow("N° décision", self._ndec)
+        form.addRow("N° décret/arrêté du grade", self._ndec)
         form.addRow("Observation", self._obs)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)

@@ -1,7 +1,7 @@
-"""Percent, actual work counters and a visible checklist for a running operation."""
+"""Compact progress with percentage, current stage and actual work counters."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QProgressBar, QPushButton, QStyle, QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel,
+    QProgressBar, QPushButton, QVBoxLayout)
 
 from sme_gend.services.operation_progress import ProgressSnapshot, ProgressStep
 
@@ -13,7 +13,7 @@ class OperationProgressDialog(QDialog):
         self.setWindowTitle(title)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setMinimumWidth(560)
-        self.resize(650, 440)
+        self.resize(650, 190)
         self._finished = False
         self._failed = False
         self._snapshot = None
@@ -47,10 +47,6 @@ class OperationProgressDialog(QDialog):
         self._detail.setTextFormat(Qt.TextFormat.PlainText)
         self._counter = QLabel()
         self._counter.setObjectName('settingsPathsHint')
-        self._steps = QListWidget()
-        self._steps.setSelectionMode(QListWidget.SelectionMode.NoSelection)
-        self._steps.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._steps.setMinimumHeight(190)
         self._close = QPushButton('Fermer')
         self._close.clicked.connect(self.accept)
         self._close.hide()
@@ -62,7 +58,6 @@ class OperationProgressDialog(QDialog):
         layout.addLayout(progress_row)
         layout.addWidget(self._detail)
         layout.addWidget(self._counter)
-        layout.addWidget(self._steps, 1)
         layout.addLayout(buttons)
         self.apply_snapshot(ProgressSnapshot((ProgressStep('prepare', text, 'running'),),
                                              'prepare', 0, 'Préparation…'))
@@ -82,19 +77,9 @@ class OperationProgressDialog(QDialog):
             return
         self._snapshot = snapshot
         plan = tuple((step.key, step.label) for step in snapshot.steps)
-        plan_changed = plan != self._plan
-        if plan_changed:
-            self._steps.clear()
-            for step in snapshot.steps:
-                self._steps.addItem(QListWidgetItem(step.label))
-            self._plan = plan
+        self._plan = plan
         active = next((index for index, step in enumerate(snapshot.steps) if step.key == snapshot.active_key), 0)
         all_done = all(step.state == 'done' for step in snapshot.steps)
-        for index, step in enumerate(snapshot.steps):
-            state = 'running' if all_done and index == active else step.state
-            self._set_step(index, step.label, state)
-        if plan_changed or self._active_key != snapshot.active_key:
-            self._steps.scrollToItem(self._steps.item(active))
         self._active_key = snapshot.active_key
         self._heading.setText(f'Étape {active+1} / {len(snapshot.steps)} — {snapshot.steps[active].label}')
         self._detail.setText(snapshot.detail or ('Finalisation de l’opération…' if all_done else 'Traitement en cours…'))
@@ -107,33 +92,16 @@ class OperationProgressDialog(QDialog):
         else:
             self._counter.setText('Progression des étapes — 100 % après confirmation de la fin.')
 
-    def _set_step(self, index, label, state):
-        text, icon = {
-            'pending': ('À venir', QStyle.StandardPixmap.SP_DialogResetButton),
-            'running': ('En cours', QStyle.StandardPixmap.SP_ArrowRight),
-            'done': ('Terminée', QStyle.StandardPixmap.SP_DialogApplyButton),
-            'failed': ('Interrompue', QStyle.StandardPixmap.SP_MessageBoxCritical),
-        }[state]
-        item = self._steps.item(index)
-        item.setText(text+' — '+label)
-        item.setIcon(self.style().standardIcon(icon))
-
     def success(self):
         self._finished = True
         self._bar.setValue(100)
         self._percentage.setText('100 %')
-        for index, (_, label) in enumerate(self._plan):
-            self._set_step(index, label, 'done')
         self._detail.setText('Opération terminée.')
         self._bar.repaint()
 
     def failure(self, message):
         self._finished = True
         self._failed = True
-        if self._snapshot:
-            for index, step in enumerate(self._snapshot.steps):
-                if step.key == self._snapshot.active_key:
-                    self._set_step(index, step.label, 'failed')
         self._heading.setText('Opération interrompue')
         self._detail.setText(message)
         self._counter.setText('Opération non terminée — consultez le détail ci-dessus.')

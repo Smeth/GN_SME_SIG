@@ -47,7 +47,9 @@ PAGE_CAREER_ALERTS = 33
 
 PAGE_ACTIVITY_AUDIT = 34
 
-PAGE_COUNT = 35
+PAGE_MISE_ROUTE = 35
+
+PAGE_COUNT = 36
 
 # Séparateurs du menu Navigation (avant ces entrées)
 NAV_MENU_SEPARATOR_BEFORE: frozenset[int] = frozenset(
@@ -96,6 +98,7 @@ __all__ = [
     "PAGE_STAGES",
     "PAGE_MISSIONS",
     "PAGE_DESERTION",
+    "PAGE_MISE_ROUTE",
     "PAGE_CONGES",
     "PAGE_DISTINCTIONS",
     "PAGE_AVANCEMENT",

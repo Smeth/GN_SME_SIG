@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from PySide6.QtWidgets import QApplication
 
@@ -67,6 +69,23 @@ def test_personnel_edit_dialog_constructs_without_structure_attribute_error(qapp
     assert dlg._structure is not None
     assert dlg._fonction.count() >= 1
     assert dlg._sub_arme.count() >= 1
+
+
+def test_personnel_edit_dialog_shows_only_canonical_mission(qapp) -> None:
+    class _MissionReferentiel(_FakeReferentiel):
+        def position_admin_choices(self):
+            return ["Mission", "En mission"]
+
+    dlg = PersonnelEditDialog(
+        None,
+        replace(_sample_row(), position_admin="En mission"),
+        _MissionReferentiel(),  # type: ignore[arg-type]
+    )
+
+    labels = [dlg._padmin.itemText(i) for i in range(dlg._padmin.count())]
+    assert labels.count("Mission") == 1
+    assert "En mission" not in labels
+    assert dlg._padmin.currentText() == "Mission"
 
 
 

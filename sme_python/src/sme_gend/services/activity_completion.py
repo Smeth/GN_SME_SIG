@@ -86,7 +86,8 @@ def _read_source(settings, cur, agent_id, kind, expected):
             date_debut=_text(source['date_debut']), date_fin=_text(source['date_fin']),
             quota_jours=f"{source['quota_jours']:.1f}" if source['quota_jours'] is not None else None,
             observation=_text(source['observation']), periode_sme=_text(period[0]) if period else None,
-            source_code=_text(source['source_code']), id=int(source['id']))
+            source_code=_text(source['source_code']), id=int(source['id']),
+            lieu=_text(source.get('lieu')))
         if current != expected:
             raise ValueError('Ce congé a été modifié ou supprimé. Rechargez les données avant de recommencer.')
     # An unchanged displayed row is not enough: another workstation may have
@@ -104,16 +105,19 @@ def _read_source(settings, cur, agent_id, kind, expected):
     return source
 
 
-def complete_activity(settings, row, kind, end_date, *, expected):
-    """The date is both the actual finish and the effective return to Présent.
+def complete_activity(settings, row, kind, end_date, *, expected, return_position='Présent'):
+    """The date is both the actual finish and the effective position change.
 
-    The linked Présent event also retains desertion returns without adding a
+    The linked return event also retains desertion returns without adding a
     schema column. Re-edits of the source must keep this recorded completion.
     """
     from sme_gend.services.sensitive_data_policy import assert_may_edit_personnel
     assert_may_edit_personnel(action='enregistrer une fin / un retour d’activité')
     if kind not in ACTIVITIES:
         raise ValueError('Type d’activité non autorisé.')
+    return_position = str(return_position or '').strip()
+    if not return_position:
+        raise ValueError('La position administrative de retour est obligatoire.')
     from sme_gend.config.liste_generale_scope import resolve_liste_view_mois
     from sme_gend.services.sme_month_closure import canonical_sme_mois_yyyy_mm
     month = canonical_sme_mois_yyyy_mm(resolve_liste_view_mois(settings) or '')
@@ -158,7 +162,9 @@ def complete_activity(settings, row, kind, end_date, *, expected):
                                          'Cette action ne remplace pas un retour déjà validé.')
                     return ActivityCompletionResult(event_id, end, current.position_admin or '', False)
                 expected_position = _event_position(table, before)
-                if fold_label(current.position_admin or '') != fold_label(expected_position or ''):
+                from sme_gend.services.position_codes import same_position
+                # Par code : « Stage interne » / « StageInterne », « En mission » / « Mission ».
+                if not same_position(current.position_admin or '', expected_position or ''):
                     raise ValueError('Cet agent n’est plus dans cette activité. Rechargez les données ; '
                                      'son autre position administrative a été conservée.')
                 from sme_gend.services.mysql_import_period import last_day_of_month
@@ -191,7 +197,7 @@ def complete_activity(settings, row, kind, end_date, *, expected):
                                 (end, event_id, aid))
                 record_position(settings, aid, expected_position, start, end,
                                 reference=source_reference, baseline='Présent', project=False, automatic_return=False)
-                record_position(settings, aid, 'Présent', end,
+                record_position(settings, aid, return_position, end,
                                 reference=activity_return_reference(table, event_id), project=False)
                 project_positions(settings, aid, end)
                 fresh = repo.fetch_by_id(row.id)

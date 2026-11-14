@@ -35,6 +35,7 @@ def test_optional_numbers_and_system_identity():
     with pytest.raises(ValueError, match='code métier'):
         position_values('Mission spéciale', False, 1, old_label='Mission')
     assert position_values('Nouveau service', True, 2, old_label='Ancien service')[0] == 'Nouveau service'
+    assert position_values('En mission', False, 7) == ('Mission', False, 7)
 
 
 @pytest.mark.parametrize('label,kind,rubrique', [('En mission', 'mission', 'mission'),

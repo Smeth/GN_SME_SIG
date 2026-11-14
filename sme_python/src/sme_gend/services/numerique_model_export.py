@@ -268,9 +268,19 @@ def build_from_model(template, destination, *, mois, rows, grades, details, deta
                 elif key == 'deserteur': record += [debut]
                 elif key.startswith('stage_'): record += [nature, lieu, debut]
                 elif key == 'detache': record = record[:3] + [person.subdivision_arme, lieu, ref or person.ndecision, debut]
-                elif key == 'conge_admin': record += [lieu]
-                elif key == 'inst_mr': record += [obs]
-                else: record += [lieu, nature, obs]
+                elif key == 'conge_admin': record += [lieu]  # « Lieu de jouissance du congé »
+                elif key == 'inst_mr':
+                    # « Obs » : observation de la fiche « Instance de mise en route ».
+                    fiche = details.get('mises_en_route', {}).get(str(person.id or ''))
+                    record += [(fiche.observation if fiche else None) or obs]
+                else:
+                    # DETENTION-PRISON : « Lieu de détention » | « Motif » | « Peine ».
+                    # Fiche punition du mois en priorité ; à défaut, la position datée
+                    # saisie depuis l'Édition SME (lieu d'exécution, motif/observation).
+                    fiche = details.get('punitions', {}).get(str(person.id or ''))
+                    record += [(fiche.lieu_detention if fiche else None) or lieu,
+                               (fiche.motif if fiche else None) or obs,
+                               fiche.peine if fiche else None]
                 output.append(record)
             _body(wb[name], output, start=start, columns=columns)
             export_count(sheet_number, detail=f'{name} : {len(output)} lignes écrites')

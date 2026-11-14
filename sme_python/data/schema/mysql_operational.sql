@@ -141,7 +141,7 @@ INSERT IGNORE INTO tab_padmin (libelle, compte_comme_present, ordre_tri) VALUES
   ('Congé maladie', 0, 4),
   ('Permission', 0, 5),
   ('Absent', 0, 6),
-  ('En mission', 0, 7),
+  ('Mission', 0, 7),
   ('Stage extérieur', 0, 8),
   ('Déserteur', 0, 9),
   ('Retraite', 0, 10),

@@ -101,15 +101,20 @@ class _NumericDateLineEdit(QLineEdit):
         else:
             event.ignore()
             return
-        if len(self.digits()) >= 8:
+        # Replacing a prefilled date (for example with Ctrl+A, then typing)
+        # must start from the selection. Appending to the existing digits made
+        # the field keep its old date while appearing editable.
+        current = "" if self.hasSelectedText() else self.digits()
+        if len(current) >= 8:
             event.ignore()
             return
-        self.set_digits(self.digits() + digit)
+        self.set_digits(current + digit)
 
     def insertFromMimeData(self, source) -> None:
         if source is None or not source.hasText():
             return
-        merged = _digits_only(self.digits() + source.text())
+        current = "" if self.hasSelectedText() else self.digits()
+        merged = _digits_only(current + source.text())
         self.set_digits(merged)
 
     def _sync_format(self) -> None:

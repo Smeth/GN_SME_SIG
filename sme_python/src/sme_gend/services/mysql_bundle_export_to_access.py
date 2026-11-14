@@ -73,6 +73,11 @@ _ACCESS_TABLES_CLEAR_ORDER = (
     "TabStageInterne",
     "TabGainPerte",
     "TabConge",
+    # Fiches portées par la position du mois (une ligne par agent, comme Access).
+    "TabCongeAdmin",
+    "TabPunition",
+    "TabMiseRoute",
+    "TabDetachement",
     "ListeGenerale",
     "TabSme",
     "TabSecun",
@@ -618,7 +623,7 @@ def _write_satellites(
             mcur.execute(
                 """
                 SELECT ps.agent_id, a.legacy_access_id, ps.nature_libelle, ps.lieu,
-                       ps.observation, ps.date_debut, ps.date_fin
+                       ps.observation, ps.date_debut, ps.date_fin, ps.periode_access
                 FROM parcours_stage ps
                 INNER JOIN agent a ON a.id = ps.agent_id
                 WHERE ps.sme_periode_id = %s AND ps.type_stage_code = %s
@@ -629,7 +634,7 @@ def _write_satellites(
             mcur.execute(
                 """
                 SELECT ps.agent_id, a.legacy_access_id, ps.nature_libelle, ps.lieu,
-                       ps.observation, ps.date_debut, ps.date_fin
+                       ps.observation, ps.date_debut, ps.date_fin, ps.periode_access
                 FROM parcours_stage ps
                 INNER JOIN agent a ON a.id = ps.agent_id
                 WHERE ps.type_stage_code = %s
@@ -637,11 +642,15 @@ def _write_satellites(
                 (type_code,),
             )
         n = 0
-        for agent_id, legacy, nature, lieu, obs, deb, fin in mcur.fetchall():
+        from sme_gend.services.stage_period_text import stage_display_period
+        for agent_id, legacy, nature, lieu, obs, deb, fin, *rest in mcur.fetchall():
             kid = _access_id(int(agent_id), legacy)
             if not kid:
                 continue
-            ddf = _stage_date_debut_fin(deb, fin, obs)
+            periode_access = rest[0] if rest else None
+            # Texte Access d'origine restitué quand les dates n'en sont que les bornes de repli.
+            ddf = (stage_display_period(deb, fin, periode_access) if periode_access
+                   else _stage_date_debut_fin(deb, fin, obs))
             cur.execute(
                 f"INSERT INTO [{acc_tbl}] (ID, Naturestage, LieuStage, DateDebutFin) VALUES (?,?,?,?)",
                 (kid, nature, lieu, ddf),
@@ -804,7 +813,9 @@ def export_mysql_bundle_to_access(
                 with closing(ac.connect()) as aconn, aconn:
                     aconn.autocommit = False
                     with closing(aconn.cursor()) as acur:
-                        skipped = _clear_access_tables(acur)
+                        # TabConge est une table facultative (modèles étendus) : son absence
+                        # est normale dans les fichiers Access, qui utilisent TabCongeAdmin.
+                        skipped = [t for t in _clear_access_tables(acur) if t != "TabConge"]
                         if skipped:
                             warnings.append(
                                 "Tables Access absentes ou non vidées : " + ", ".join(skipped)
@@ -839,11 +850,17 @@ def export_mysql_bundle_to_access(
                         )
 
                         if progress:
+                            progress("Écriture congés, punitions, mises en route et détachés…")
+                        from sme_gend.services.access_export_position_fiches import write_position_fiches
+                        counts.update(write_position_fiches(
+                            acur, mcur, liste_rows=liste_rows, id_map=id_map, ym=ym, periode_id=periode_id))
+
+                        if progress:
                             progress("Écriture gains & pertes…")
                         counts["TabGainPerte"] = _write_gain_perte(acur, mcur, gp_repo=gp_repo, periode_id=periode_id, id_map=id_map, grade_codes=grade_codes)
 
                         if progress:
-                            progress("Écriture congés (si TabConge présente)…")
+                            progress("Écriture congés détaillés (si TabConge présente)…")
                         counts["TabConge"] = _write_conges(
                             acur, mcur, periode_id=periode_id, id_map=id_map
                         )

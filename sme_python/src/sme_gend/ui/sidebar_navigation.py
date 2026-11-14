@@ -64,6 +64,8 @@ from sme_gend.ui.navigation_pages import (
 
     PAGE_DESERTION,
 
+    PAGE_MISE_ROUTE,
+
     PAGE_CONGES,
     PAGE_DISTINCTIONS,
     PAGE_AVANCEMENT,
@@ -189,6 +191,7 @@ def page_nav_icons(style: QStyle) -> list[QIcon]:
         sp.SP_TrashIcon,                # 32 DELETED_PERSONNEL
         sp.SP_MessageBoxWarning,        # 33 CAREER_ALERTS
         sp.SP_FileDialogDetailedView,   # 34 ACTIVITY_AUDIT
+        sp.SP_ArrowRight,               # 35 MISE_ROUTE
     )
     icons = [nav_icon(style, s) for s in specs]
     if len(icons) != PAGE_COUNT:
@@ -236,6 +239,7 @@ def default_nav_groups() -> tuple[NavGroup, ...]:
                 NavLeaf(PAGE_MALADE_PUNIS, "Malades & punis"),
                 NavLeaf(PAGE_MISSIONS, "Missions"),
                 NavLeaf(PAGE_DESERTION, "Désertions"),
+                NavLeaf(PAGE_MISE_ROUTE, "Instance de mise en route"),
                 NavLeaf(PAGE_CONGES, "Congés"),
                 NavLeaf(PAGE_STAGES, "Stages"),
             ),

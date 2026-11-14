@@ -149,6 +149,10 @@ class DesertionView(QWidget):
         self._search.setPlaceholderText("Nom, grade, structure, date désertion…")
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._apply_filters)
+        self._filter_structure = QComboBox()
+        self._filter_structure.setMinimumWidth(180)
+        self._filter_structure.addItem("Toutes les structures", None)
+        self._filter_structure.currentIndexChanged.connect(self._apply_filters)
         self._chk_history = QCheckBox("Historique")
         self._chk_history.setToolTip(
             "Affiche aussi les fiches désertion enregistrées alors que le padmin "
@@ -172,6 +176,7 @@ class DesertionView(QWidget):
         self._btn_export.clicked.connect(self._on_export)
         ab.addWidget(QLabel("Rechercher"))
         ab.addWidget(self._search, stretch=1)
+        ab.addWidget(self._filter_structure)
         ab.addWidget(self._chk_history)
         ab.addWidget(self._lbl_checked)
         ab.addWidget(self._btn_select_all)
@@ -203,7 +208,7 @@ class DesertionView(QWidget):
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self._tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._tbl.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._tbl.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._tbl.setAlternatingRowColors(True)
         self._tbl.verticalHeader().setVisible(False)
         self._tbl.setSortingEnabled(True)
@@ -433,6 +438,19 @@ class DesertionView(QWidget):
         self._reload_lists_async()
 
     def _apply_filters(self) -> None:
+        selected_structure = self._filter_structure.currentData()
+        if selected_structure is None:
+            selected_structure = self._filter_structure.property("selectedStructure")
+        structures = sorted({(r.structure or '').strip() for r in self._rows_all + self._rows_history if (r.structure or '').strip()}, key=str.casefold)
+        self._filter_structure.blockSignals(True)
+        self._filter_structure.clear()
+        self._filter_structure.addItem('Toutes les structures', None)
+        for structure in structures:
+            self._filter_structure.addItem(structure, structure)
+        self._filter_structure.setCurrentIndex(max(0, self._filter_structure.findData(selected_structure)))
+        self._filter_structure.blockSignals(False)
+        selected_structure = self._filter_structure.currentData()
+        self._filter_structure.setProperty("selectedStructure", selected_structure)
         q = self._search.text()
         base = self._rows_all
         if self._chk_history.isChecked():
@@ -441,6 +459,7 @@ class DesertionView(QWidget):
             r
             for r in base
             if row_matches_desertion_search(r, q, desertion_detail_for_row(r, self._details))
+            and (selected_structure is None or (r.structure or '').strip() == selected_structure)
         ]
         self._fill_table()
         self._update_summary()
@@ -458,8 +477,6 @@ class DesertionView(QWidget):
         self._tbl.setSortingEnabled(False)
         self._tbl.blockSignals(True)
         self._tbl.setRowCount(len(self._rows))
-        visible_keys = {self._row_key(r) for r in self._rows}
-        self._checked &= visible_keys
         for i, r in enumerate(self._rows):
             key = self._row_key(r)
             d = desertion_detail_for_row(r, self._details)
@@ -632,20 +649,37 @@ class DesertionView(QWidget):
             default_no=True,
         ):
             return
+        names = {self._row_key(r): (r.noms or self._row_key(r)) for r in self._rows_all + self._rows_history}
         n_ok = 0
+        not_deleted: list[str] = []
         errors: list[str] = []
         for key in keys:
+            label = names.get(key, key)
+            if snapshots.get(key) is None:
+                not_deleted.append(f"{label} : aucune fiche désertion pour ce mois")
+                continue
             try:
-                self._sat.delete_desertion(key, expected=snapshots.get(key))
-                self._details.pop(key, None)
-                n_ok += 1
+                deleted = self._sat.delete_desertion(key, expected=snapshots.get(key))
             except Exception as exc:
-                errors.append(f"{key}: {exc}")
+                errors.append(f"{label} : {exc}")
+                continue
+            # Ancienne signature (None) : suppression considérée faite ; sinon le nombre réel.
+            if deleted is None or int(deleted) > 0:
+                n_ok += 1
+            else:
+                not_deleted.append(f"{label} : fiche d'un autre mois, non supprimée ici")
         self._checked.clear()
-        self._apply_filters()
+        # Relecture depuis la base : l'écran reflète ce qui a réellement été supprimé.
+        self._view_data.mark_stale()
+        self._reload_lists_async()
+        message = f"{n_ok} fiche(s) supprimée(s)."
+        if not_deleted:
+            message += f"\n\nNon supprimée(s) ({len(not_deleted)}) :\n" + "\n".join(not_deleted[:8])
+            if len(not_deleted) > 8:
+                message += f"\n… (+{len(not_deleted) - 8})"
         if errors:
             QMessageBox.warning(self, "Désertions", "Échecs :\n" + "\n".join(errors[:8]))
-        QMessageBox.information(self, "Désertions", f"{n_ok} fiche(s) supprimée(s).")
+        QMessageBox.information(self, "Désertions", message)
 
     def _reset_checked(self) -> None:
         if not self._check_can_edit():

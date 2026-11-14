@@ -36,8 +36,7 @@ def pick_import_mois(parent=None, *, default_ym: str | None = None,
     """
     Dialogue modal : retourne ``YYYY-MM`` ou ``None`` si annulé.
     """
-    ctx = load_sme_context()
-    hint = (default_ym or ctx.mois_actif or "").strip()
+    hint = (default_ym or "").strip()
 
     dlg = QDialog(parent)
     dlg.setWindowTitle(title)
@@ -86,6 +85,9 @@ def pick_import_mois(parent=None, *, default_ym: str | None = None,
     row_y.setRange(2000, 2100)
     row_y.setFixedWidth(_YEAR_SPIN_WIDTH)
     _ym_to_widgets(hint, row_m, row_y)
+    if not extract_yyyy_mm(hint):
+        row_m.setPlaceholderText("Choisir le mois…")
+        row_m.setCurrentIndex(-1)
 
     fields = QHBoxLayout()
     fields.setSpacing(8)
@@ -101,7 +103,12 @@ def pick_import_mois(parent=None, *, default_ym: str | None = None,
         QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
     )
     buttons.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-    buttons.accepted.connect(dlg.accept)
+    def accept_month():
+        if not _widgets_to_ym(row_m, row_y):
+            QMessageBox.warning(dlg, "Mois requis", "Choisissez le mois des données avant de continuer.")
+            return
+        dlg.accept()
+    buttons.accepted.connect(accept_month)
     buttons.rejected.connect(dlg.reject)
     btn_row = QHBoxLayout()
     btn_row.addStretch()
@@ -137,7 +144,7 @@ def pick_import_options(parent=None, *, default_ym: str | None = None, allow_leg
     """
     Dialogue modal : mois de l'import + option d'archivage/clôture + mois suivant.
 
-    Coché (par défaut) « Archiver le fichier et clôturer ce mois » : copie le fichier
+    Option « Archiver le fichier et clôturer ce mois » : copie le fichier
     dans ``sme_archives/``, marque le mois comme Fermé, permet d'activer le mois suivant.
     Décoché : import MySQL seul, sans copie ni clôture (import ponctuel/complément).
 
@@ -150,7 +157,7 @@ def pick_import_options(parent=None, *, default_ym: str | None = None, allow_leg
     )
 
     ctx = load_sme_context()
-    hint = (default_ym or ctx.mois_actif or "").strip()
+    hint = (default_ym or "").strip()
 
     dlg = QDialog(parent)
     dlg.setWindowTitle("Importer les données d’un mois — options")
@@ -174,12 +181,27 @@ def pick_import_options(parent=None, *, default_ym: str | None = None, allow_leg
     sp_c = _sme_year_spin(for_dialog=True)
     sp_c.setObjectName("importYear")
     _ym_to_widgets(hint, cb_c, sp_c)
+    if not extract_yyyy_mm(hint):
+        cb_c.setPlaceholderText("Choisir le mois…")
+        cb_c.setCurrentIndex(-1)
     row_c.addWidget(cb_c)
     row_c.addWidget(QLabel("Année :"))
     row_c.addWidget(sp_c)
     row_c.addStretch()
     ml.addLayout(row_c)
     lay.addWidget(g_mois)
+    month_ack = QCheckBox("Je confirme le mois et l'année des données à importer")
+    month_ack.setObjectName("confirmImportMonth")
+    lay.addWidget(month_ack)
+    context_hint = QLabel(
+        f"Mois de travail actuel : {ctx.mois_actif or 'non défini'}. "
+        "Il ne détermine pas le mois du fichier. Après import, le mois importé sera affiché."
+        + (f" Indice du fichier : {hint}, à vérifier." if hint else "")
+    )
+    context_hint.setWordWrap(True)
+    lay.addWidget(context_hint)
+    cb_c.currentIndexChanged.connect(lambda _: month_ack.setChecked(False))
+    sp_c.valueChanged.connect(lambda _: month_ack.setChecked(False))
 
     g_replace = QGroupBox("Données déjà présentes dans ce mois")
     replace_lay = QVBoxLayout(g_replace)
@@ -211,12 +233,12 @@ def pick_import_options(parent=None, *, default_ym: str | None = None, allow_leg
         "et permet d'activer le mois suivant.\n"
         "Décoché : import MySQL seul, sans copie ni clôture (import ponctuel/complément)."
     )
-    chk_archive.setChecked(True)
+    chk_archive.setChecked(False)
     lay.addWidget(chk_archive)
 
     chk_suivant = QCheckBox("Activer le mois suivant après import")
     chk_suivant.setObjectName("activateNextMonth")
-    chk_suivant.setChecked(True)
+    chk_suivant.setChecked(False)
     lay.addWidget(chk_suivant)
 
     g_suivant = QGroupBox("Mois suivant à activer")
@@ -272,6 +294,10 @@ def pick_import_options(parent=None, *, default_ym: str | None = None, allow_leg
     bb.button(QDialogButtonBox.StandardButton.Ok).setText("Continuer")
     bb.button(QDialogButtonBox.StandardButton.Cancel).setText("Annuler")
     def _accept_options() -> None:
+        if not _widgets_to_ym(cb_c, sp_c) or not month_ack.isChecked():
+            QMessageBox.warning(dlg, "Mois des données requis",
+                                "Choisissez puis confirmez le mois et l'année des données à importer.")
+            return
         if chk_archive.isChecked() and chk_suivant.isChecked():
             if _widgets_to_ym(cb_s, sp_s) <= _widgets_to_ym(cb_c, sp_c):
                 QMessageBox.warning(dlg, "Mois suivant invalide",

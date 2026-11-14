@@ -41,6 +41,9 @@ class ListeGeneraleRepository:
     def fetch_for_presence_mode(self, mode: str = "present", *, mois_ym: str | None = None) -> list[ListeGeneraleRow]:
         return self._impl.fetch_for_presence_mode(mode, **({'mois_ym': mois_ym} if mois_ym is not None else {}))
 
+    def count_for_presence_mode(self, mode: str = "present", *, mois_ym: str | None = None) -> int:
+        return self._impl.count_for_presence_mode(mode, mois_ym=mois_ym)
+
     def fetch_distinct_padmin(self) -> list[str]:
         return self._impl.fetch_distinct_padmin()
 
@@ -71,6 +74,9 @@ class ListeGeneraleRepository:
 
     def restore_deleted_row(self, row: ListeGeneraleRow, *, deleted_career_id: str) -> str:
         return self._impl.restore_deleted_row(row, deleted_career_id=deleted_career_id)
+
+    def record_reintegration_gain(self, career_id: str) -> bool:
+        return self._impl.record_reintegration_gain(career_id)
 
     def update_row(self, row: ListeGeneraleRow, *, expected: ListeGeneraleRow | None = None) -> None:
         if expected is not None:

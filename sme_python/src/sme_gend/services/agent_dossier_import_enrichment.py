@@ -152,7 +152,9 @@ def _maybe_add_passation(
         agent_id,
         grade_libelle=grade,
         date_passation=_grade_date(snap, mois),
-        ndecision=_norm(snap.ndecision),
+        # Access « Ndecision » = N° de décision d'ENGAGEMENT, pas le décret du grade :
+        # il n'est pas recopié dans la passation (décret inconnu à l'import).
+        ndecision=None,
         obs=obs,
     )
     return 1 if pid else 0

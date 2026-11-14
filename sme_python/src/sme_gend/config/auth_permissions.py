@@ -113,6 +113,7 @@ def default_permission_catalog() -> tuple[PermissionDef, ...]:
         ("situation.stages", "Stages", "Suivi administratif et activités", ""),
         ("situation.missions", "Missions", "Suivi administratif et activités", ""),
         ("situation.desertion", "Désertions", "Suivi administratif et activités", ""),
+        ("situation.mise_route", "Instance de mise en route", "Suivi administratif et activités", ""),
         ("situation.conges", "Congés", "Suivi administratif et activités", ""),
         ("workflow.pilotage", "Cycle mensuel", "Piloter le mois", "Onglet Cycle mensuel de Gestion des mois et archives."),
         ("workflow.correct_movement", "Corriger les mouvements datés", "Piloter le mois",

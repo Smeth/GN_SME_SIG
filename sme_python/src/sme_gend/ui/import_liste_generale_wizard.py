@@ -17,6 +17,16 @@ from sme_gend.ui.confirm_dialogs import confirm_yes_no
 from sme_gend.ui.import_mois_dialog import pick_import_options
 
 
+def _refresh_imported_month(parent, month):
+    """Reach the main shell even when import started inside a settings dialog."""
+    host = parent
+    while host is not None:
+        if callable(getattr(host, 'show_imported_month', None)):
+            host.show_imported_month(month)
+            return
+        host = host.parentWidget()
+
+
 def run_import_liste_generale_from_access(
     parent: QWidget,
     settings: Settings,
@@ -28,7 +38,7 @@ def run_import_liste_generale_from_access(
     Importe un fichier Access (.mdb/.accdb) vers MySQL pour le mois choisi.
 
     L'utilisateur choisit, dans le même assistant, si le fichier doit être
-    archivé et le mois clôturé (case cochée par défaut) ou si l'import doit
+    archivé et le mois clôturé (sur choix explicite) ou si l'import doit
     rester ponctuel (liste générale + carrière + satellites, sans copie ni
     clôture). La liste suit le fichier ; les activités manuelles sont conservées
     par défaut, ou retirées avec le mode de remplacement complet. L'aperçu de
@@ -72,10 +82,22 @@ def run_import_liste_generale_from_access(
                                  lambda: get_cycle_mode(settings))
         if mode is None:
             return False
-        opts = pick_import_options(parent, allow_legacy_cycle=False) if mode == "publications" else pick_import_options(parent)
+        from sme_gend.services.import_month_hint import suggest_import_month
+        source_hint = suggest_import_month(path)
+        opts = pick_import_options(parent, default_ym=source_hint,
+                                   allow_legacy_cycle=mode != "publications")
     if not opts:
         return False
     mois = opts.mois
+    from sme_gend.services.import_month_hint import suggest_import_month
+    source_hint = suggest_import_month(path)
+    if source_hint and source_hint != mois:
+        if not confirm_yes_no(parent, "Vérifier le mois du fichier",
+            f"Le chemin du fichier suggère {source_hint}, mais vous avez choisi {mois}.\n\n"
+            "Ce choix rattache les situations et leurs dates à ce mois. "
+            "Le nom du dossier reste un indice à vérifier. Confirmez-vous cette différence ?",
+            default_no=True):
+            return False
     preserve_manual = getattr(opts, "preserve_manual", True)
 
     def preview_work():
@@ -205,9 +227,19 @@ def run_import_liste_generale_from_access(
     if result is None:
         return False
 
+    try:
+        _refresh_imported_month(parent, mois)
+    except Exception as exc:
+        QMessageBox.warning(parent, "Import enregistré",
+            f"Les données du mois {mois} sont enregistrées. L'affichage n'a pas pu être actualisé : {exc}.\n"
+            "Ne relancez pas l'import ; utilisez Actualiser puis Changer de période.")
+
     from sme_gend.services.import_report import format_import_result_html
 
     parts: list[str] = [f"<b>Mode : {scope_label}</b><br>"]
+    parts.append(f"<b>Mois importé et consulté : {escape(mois)}</b><br>"
+                 "Le mois de travail partagé reste distinct ; utilisez « Définir comme mois de travail » "
+                 "pour travailler sur cette période.<br>")
     if result.mysql_bundle_result:
         parts.append(
             format_import_result_html(
@@ -239,17 +271,4 @@ def run_import_liste_generale_from_access(
         "".join(parts),
     )
 
-    win = parent.window()
-    if hasattr(win, "refresh_for_month_change"):
-        op = (load_sme_context().mois_actif or "").strip()
-        from sme_gend.services.sme_month_closure import canonical_sme_mois_yyyy_mm
-
-        imported_ym = canonical_sme_mois_yyyy_mm(mois) or mois
-        op_ym = canonical_sme_mois_yyyy_mm(op) or op
-        if hasattr(win, "_consultation_mois"):
-            if imported_ym and op_ym and imported_ym != op_ym:
-                win._consultation_mois = imported_ym
-            else:
-                win._consultation_mois = None
-        win.refresh_for_month_change()
     return True

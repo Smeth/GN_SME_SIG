@@ -171,8 +171,8 @@ class PadminSatelliteDialog(QDialog):
             form.addRow("Date début", self._f3)
             form.addRow("Date fin", self._f4)
 
-        skip_btn = QPushButton("Passer")
-        skip_btn.clicked.connect(self._on_skip)
+        # Bouton « Passer » supprimé : il annulait en réalité tout l'enregistrement de la
+        # fiche agent. Seuls OK (enregistrer avec la fiche) et Annuler restent.
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -182,14 +182,7 @@ class PadminSatelliteDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(hint)
         lay.addLayout(form)
-        from PySide6.QtCore import Qt
-
-        lay.addWidget(skip_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         lay.addWidget(buttons)
-
-    def _on_skip(self) -> None:
-        self._result = None
-        self.reject()
 
     def _on_ok(self) -> None:
         if self._kind != 'malade' and not self._f1.text().strip():

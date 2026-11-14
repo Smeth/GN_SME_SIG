@@ -47,7 +47,7 @@ def padmin_label_for_kind(kind: SatelliteKind) -> str:
     if kind == "stage_local":
         return PADMIN_STAGE_LOCAL
     if kind == "stage_interne":
-        return "Stage interne"
+        return "StageInterne"  # libellé exact du référentiel (Access)
     return PADMIN_STAGE_EX
 
 

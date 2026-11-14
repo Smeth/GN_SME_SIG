@@ -4,7 +4,7 @@ from sme_gend.padmin_present import (
     _collapsed, _non_present_exact_codes, _is_explicit_non_present,
     _is_present_text, _is_stage_interne,
 )
-from sme_gend.services.position_codes import position_code
+from sme_gend.services.position_codes import canonical_position_label, position_code
 
 
 def optional_order(value, label="Ordre"):
@@ -44,7 +44,7 @@ def system_position(label):
 
 
 def position_values(label, present, order, *, old_label=None):
-    label = (label or "").strip()
+    label = canonical_position_label(label)
     if not label or len(label) > 256:
         raise ValueError("Libellé obligatoire (256 caractères maximum).")
     if old_label is not None and old_label != label and system_position(old_label):

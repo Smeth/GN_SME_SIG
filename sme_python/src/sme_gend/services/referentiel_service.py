@@ -287,9 +287,21 @@ class ReferentielService:
 
     def position_admin_choices(self) -> list[str]:
         """Libellés position admin — ref_position_admin (MySQL) ; repli liste si MySQL indisponible."""
+        from sme_gend.services.position_codes import canonical_position_label
+
         if self._padmin:
-            return [r.libelle for r in self._padmin.fetch_all()]
-        return self._liste_generale.fetch_distinct_padmin()
+            labels = [r.libelle for r in self._padmin.fetch_all()]
+        else:
+            labels = self._liste_generale.fetch_distinct_padmin()
+        out: list[str] = []
+        seen: set[str] = set()
+        for label in labels:
+            canonical = canonical_position_label(label)
+            key = canonical.casefold()
+            if canonical and key not in seen:
+                seen.add(key)
+                out.append(canonical)
+        return out
 
     def padmin_insert(self, libelle: str, compte: bool, ordre: int | None) -> None:
         self._require_reference_access("padmin")

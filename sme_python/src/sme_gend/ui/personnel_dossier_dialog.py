@@ -422,7 +422,7 @@ class PersonnelDossierDialog(QDialog):
         self._tbl_passations = QTableWidget()
         self._tbl_passations.setColumnCount(5)
         self._tbl_passations.setHorizontalHeaderLabels(
-            ["Grade", "Date passation", "N° décision", "Observation", "Origine"]
+            ["Grade", "Date passation", "N° décret/arrêté", "Observation", "Origine"]
         )
         self._tbl_passations.horizontalHeader().setStretchLastSection(True)
         self._tbl_passations.setAlternatingRowColors(True)
@@ -487,8 +487,10 @@ class PersonnelDossierDialog(QDialog):
         )
         self._tbl_desertions = self._make_events_table(["Date", "Réf/note", "Observation", "Mois SME"])
         self._tbl_positions = self._make_events_table(
-            ["Position", "Début", "Fin", "Lieu", "Référence décision", "Observation", "Mois SME"]
+            ["Position", "DateDet", "Fin", "Autorite", "Lieu", "RefNds", "Mois SME"]
         )
+        self._btn_position_edit = QPushButton("Modifier le détachement…")
+        self._btn_position_edit.clicked.connect(self._on_edit_detachment_event)
         self._tbl_conges = self._make_events_table(
             ["Type", "Début", "Fin", "Jours", "Source", "Observation", "Mois SME"]
         )
@@ -1652,11 +1654,12 @@ class PersonnelDossierDialog(QDialog):
         self._conge_event_rows = list(svc.conges(leg))
         from sme_gend.services.position_admin_events import list_position_events
 
+        self._position_event_rows = list(self._readonly_snapshot["positions"] if self._readonly_snapshot is not None
+                                         else list_position_events(self._service.settings, leg))
         self._fill_events_table(
             self._tbl_positions,
             [tuple(str(v) if v is not None else "—" for v in event)
-             for event in (self._readonly_snapshot["positions"] if self._readonly_snapshot is not None
-                           else list_position_events(self._service.settings, leg))],
+             for event in self._position_event_rows],
             empty_msg="Aucune fiche de position administrative enregistrée.",
             date_cols=(1, 2),
         )
@@ -1822,7 +1825,11 @@ class PersonnelDossierDialog(QDialog):
             self._lbl_history_admin_hint.hide()
             for w in hist_widgets:
                 w.hide()
+            self._btn_position_edit.hide()
             return
+        self._btn_position_edit.setVisible(True)
+        self._btn_position_edit.setEnabled(can_hist and self._readonly_snapshot is None)
+        self._btn_position_edit.setToolTip("" if can_hist else "Modification de l’historique réservée aux administrateurs.")
         if can_hist:
             self._lbl_history_admin_hint.hide()
         else:
@@ -1969,9 +1976,10 @@ class PersonnelDossierDialog(QDialog):
             ),
             (
                 "Positions administratives — détachement, mise en route et discipline",
-                "Fiches complémentaires enregistrées depuis Édition SME.",
+                "Détachement : mêmes champs que la table Access TabDetachement (DateDet, Autorite, Lieu, "
+                "RefNds). Sélectionnez une ligne pour la modifier.",
                 self._tbl_positions,
-                QHBoxLayout(),
+                self._position_action_bar(),
             ),
         ):
             self._dossier_lay.addWidget(self._make_dossier_section(title, hint, tbl, bar))
@@ -2000,6 +2008,44 @@ class PersonnelDossierDialog(QDialog):
             bar.addWidget(button)
         bar.addStretch()
         return bar
+
+    def _position_action_bar(self) -> QHBoxLayout:
+        bar = QHBoxLayout()
+        bar.addWidget(self._btn_position_edit)
+        bar.addStretch()
+        return bar
+
+    def _on_edit_detachment_event(self) -> None:
+        row_index = self._tbl_positions.currentRow()
+        events = getattr(self, "_position_event_rows", [])
+        if row_index < 0 or row_index >= len(events):
+            QMessageBox.information(self, "Détachement", "Sélectionnez une fiche de détachement.")
+            return
+        event = events[row_index]
+        if event[0] != "Détaché":
+            QMessageBox.information(self, "Détachement", "Cette action concerne uniquement les fiches de détachement.")
+            return
+        from datetime import datetime
+        from sme_gend.services.access_date_parse import parse_access_date
+        from sme_gend.services.detachement import DetachementFiche, sigle_suggestions, update_detachement
+        from sme_gend.ui.detachement_dialog import DetachementDialog
+        old_date = event[1].date() if isinstance(event[1], datetime) else parse_access_date(event[1])
+        fiche = DetachementDialog.run(
+            self, agent_label=self._row.noms or self._row.id,
+            existing=DetachementFiche(old_date, event[3] or "", event[4], event[5]),
+            sigles=sigle_suggestions(self._settings))
+        if fiche is None:
+            return
+        try:
+            update_detachement(
+                self._settings, str(self._row.satellite_join_key() or self._row.id),
+                old_date=old_date, fiche=fiche,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Détachement", str(exc))
+            return
+        self._refresh_dossier_tab()
+        self._refresh_synthesis()
 
     def _conge_action_bar(self) -> QHBoxLayout:
         bar = QHBoxLayout()
@@ -2287,7 +2333,9 @@ class PersonnelDossierDialog(QDialog):
             ("ADRESSE DE RÉSIDENCE", _v("adresse_residence")),
         ]))
 
-        # Section SERVICE ET ADMINISTRATIF (3 × 3 = 9 champs, aligné sur la maquette web)
+        position_admin_fields = [("POSITION ADMINISTRATIVE", _v("position_admin"))]
+
+        # Section SERVICE ET ADMINISTRATIF
         self._synth_lay.addWidget(self._make_section_card(
             "SERVICE ET ADMINISTRATIF",
             [
@@ -2297,11 +2345,10 @@ class PersonnelDossierDialog(QDialog):
                 ("N° DÉCISION D’ENGAGEMENT", _v("ndecision")),
                 ("MATRICULE MILITAIRE", _v("matricule_militaire")),
                 ("MATRICULE SOLDE", _v("matricule_solde")),
-                ("POSITION ADMINISTRATIVE", _v("position_admin")),
                 ("FONCTION", _v("fonction")),
                 ("ORIGINE", "—"),  # champ absent du modèle actuel
-            ],
-            alert_field="POSITION ADMINISTRATIVE" if is_alert else None,
+            ] + position_admin_fields,
+            alert_field="POSITION ADMINISTRATIVE" if is_alert and position_admin_fields else None,
         ))
 
         # Section AFFECTATION

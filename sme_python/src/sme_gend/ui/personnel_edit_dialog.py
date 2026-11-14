@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import datetime
 
@@ -87,6 +88,9 @@ def _fill_combo(combo: QComboBox, items: list[str], current: str | None) -> None
     idx = combo.findText(cur)
     if idx >= 0:
         combo.setCurrentIndex(idx)
+
+
+_log = logging.getLogger(__name__)
 
 
 def _combo_text(combo: QComboBox) -> str | None:
@@ -175,12 +179,33 @@ class PersonnelEditDialog(QDialog):
         self._date_grade.set_from_datetime(row.date_grade)
         self._date_service = QLineEdit(row.date_service or "")
         self._date_service.setPlaceholderText("jj/mm/aaaa ou année")
+        # Deux numéros distincts :
+        #  * N° de décision d'ENGAGEMENT (Access « Ndecision », colonne de la liste générale) ;
+        #  * N° de décret/arrêté du GRADE actuel (porté par la passation de grade du dossier).
         self._ndecision = QLineEdit(row.ndecision or "")
+        self._ndecision.setToolTip("N° de la décision d'engagement (liste générale).")
+        self._initial_grade_decree = self._load_grade_decree(row)
+        self._grade_decree = QLineEdit(self._initial_grade_decree or "")
+        self._grade_decree.setToolTip(
+            "N° du décret ou de l'arrêté de nomination au grade actuel "
+            "(enregistré dans la passation de grade du dossier).")
         self._mat_mil = QLineEdit(row.matricule_militaire or "")
         self._mat_sol = QLineEdit(normalize_matricule_solde(row.matricule_solde) or "")
         self._mat_sol.setPlaceholderText("Laisser vide si absent (/)")
         self._padmin = NoWheelComboBox()
-        _fill_combo(self._padmin, referentiel.position_admin_choices(), row.position_admin)
+        from sme_gend.services.position_codes import canonical_position_label
+
+        padmin_choices = list(
+            dict.fromkeys(
+                canonical_position_label(label)
+                for label in referentiel.position_admin_choices()
+            )
+        )
+        _fill_combo(
+            self._padmin,
+            padmin_choices,
+            canonical_position_label(row.position_admin),
+        )
         from sme_gend.services.structure_label_format import structure_combo_label
 
         self._structure = NoWheelComboBox()
@@ -234,7 +259,6 @@ class PersonnelEditDialog(QDialog):
         f_id.addRow("Sexe", self._sexe)
         f_id.addRow("Téléphone", self._telephone)
         f_id.addRow("Adresse de résidence", self._adresse_residence)
-        f_id.addRow("Date de grade", self._date_grade)
         f_id.addRow("Diplôme", self._diplome)
         f_id.addRow("Date d'obtention", self._date_obt)
 
@@ -263,9 +287,11 @@ class PersonnelEditDialog(QDialog):
         g_ad = QGroupBox("Statut & grade")
         f_ad = QFormLayout(g_ad)
         f_ad.addRow("Grade", self._grade)
+        f_ad.addRow("Date de grade", self._date_grade)
+        f_ad.addRow("N° décret/arrêté du grade", self._grade_decree)
         f_ad.addRow("Position administrative", self._padmin)
-        f_ad.addRow("Date de service", self._date_service)
-        f_ad.addRow("N° décision", self._ndecision)
+        f_ad.addRow("Date d'entrée en service", self._date_service)
+        f_ad.addRow("N° décision d'engagement", self._ndecision)
         f_ad.addRow("Matricule militaire", self._mat_mil)
         f_ad.addRow("Matricule solde", self._mat_sol)
         f_ad.addRow("Ordre de tri", self._ordre)
@@ -358,14 +384,14 @@ class PersonnelEditDialog(QDialog):
         )
 
     def _refresh_situation_en_cours(self) -> None:
-        from sme_gend.ui.personnel_situation_panel import situation_en_cours_groupbox
+        from sme_gend.ui.personnel_situation_panel import situation_en_cours_card
 
         while self._situation_layout.count():
             item = self._situation_layout.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.deleteLater()
-        box = situation_en_cours_groupbox(
+        box = situation_en_cours_card(
             self._row_preview_for_situation(),
             self._settings,
             parent=self._situation_host,
@@ -410,6 +436,7 @@ class PersonnelEditDialog(QDialog):
             self._date_grade.setEnabled(False)
             self._date_obt.setEnabled(False)
             self._ndecision.setReadOnly(True)
+            self._grade_decree.setReadOnly(True)
             self._diplome.setReadOnly(True)
 
     def _structure_code(self) -> str:
@@ -620,10 +647,29 @@ class PersonnelEditDialog(QDialog):
             return (self._original.subdivision_arme or "").strip() or None
         return _combo_text(box)
 
+    def _fonction_for_affectation(self) -> str | None:
+        """Fonction à proposer pour l'affectation affichée.
+
+        Mutation (structure ou subdivision remplacée) : l'ancienne fonction n'est
+        jamais emportée. Retour à l'affectation d'origine : elle est rétablie.
+        """
+        from sme_gend.services.fonction_structure_policy import fold_label
+        from sme_gend.services.mutation_fonction_rule import is_mutation
+
+        current = self._fonction_value()
+        orig = self._original
+        orig_fn = (orig.fonction or "").strip() or None
+        if is_mutation(
+            orig.structure, orig.subdivision_arme,
+            self._structure_code() or None, self._subdivision_value(),
+        ):
+            return None if fold_label(current) == fold_label(orig_fn) else current
+        return current or orig_fn
+
     def _on_subdivision_changed(self, _text: str) -> None:
         if self._syncing_sub:
             return
-        self._fill_fonction_combo(preferred=self._fonction_value())
+        self._fill_fonction_combo(preferred=self._fonction_for_affectation())
 
     def _on_structure_changed(self) -> None:
         """Structure changée : recharger SubArme et fonctions autorisées."""
@@ -637,7 +683,7 @@ class PersonnelEditDialog(QDialog):
             _fill_combo(self._sub_arme, items, keep)
         finally:
             self._syncing_sub = False
-        self._fill_fonction_combo(preferred=self._fonction_value())
+        self._fill_fonction_combo(preferred=self._fonction_for_affectation())
 
     def _set_field_validation_state(self, widget: object, *, invalid: bool) -> None:
         from sme_gend.ui.theme import repolish_widget
@@ -706,6 +752,19 @@ class PersonnelEditDialog(QDialog):
         new_padmin = _combo_text(self._padmin)
         sc = self._structure_code()
         fn = self._fonction_value()
+        # Mutation : la fonction n'est jamais emportée (même règle que l'Édition SME).
+        from types import SimpleNamespace
+
+        from sme_gend.services.mutation_fonction_rule import fonction_after_mutation
+
+        fn = fonction_after_mutation(
+            self._original,
+            SimpleNamespace(
+                structure=sc or None,
+                subdivision_arme=self._subdivision_value(),
+                fonction=fn,
+            ),
+        )
         if sc and fn:
             from sme_gend.services.fonction_structure_choices import (
                 canonical_fonction_libelle,
@@ -826,6 +885,35 @@ class PersonnelEditDialog(QDialog):
                 self._ref.fonction_ensure_catalog_and_link(sc, fn)
         if self._pending_position_write is not None:
             self._pending_position_write(saved_row)
+        self._write_grade_decree(saved_row)
+
+    def _dossier_repo_and_agent(self, row: ListeGeneraleRow):
+        if self._settings is None or not (row.id or "").strip().isdigit():
+            return None, None
+        from sme_gend.repositories.mysql_agent_dossier_repository import MySQLAgentDossierRepository
+        repo = MySQLAgentDossierRepository(self._settings)
+        return repo, repo.resolve_agent_id(carriere_id=row.id, legacy_id=row.satellite_join_key())
+
+    def _load_grade_decree(self, row: ListeGeneraleRow) -> str | None:
+        """Décret/arrêté du grade actuel, lu dans la passation de grade du dossier."""
+        try:
+            repo, agent_id = self._dossier_repo_and_agent(row)
+            return repo.current_grade_decree(agent_id, row.grade) if repo else None
+        except Exception:
+            _log.warning("Lecture du décret de grade impossible.", exc_info=True)
+            return None
+
+    def _write_grade_decree(self, saved_row: ListeGeneraleRow) -> None:
+        """Enregistre le décret/arrêté sur la passation du grade actuel (si modifié ou grade changé)."""
+        decree = self._grade_decree.text().strip() or None
+        grade_changed = (saved_row.grade or "").strip() != (self._original.grade or "").strip()
+        if decree == self._initial_grade_decree and not (grade_changed and decree):
+            return
+        repo, agent_id = self._dossier_repo_and_agent(saved_row)
+        if repo is None:
+            return
+        day = saved_row.date_grade.date() if hasattr(saved_row.date_grade, "date") else saved_row.date_grade
+        repo.set_current_grade_decree(agent_id, saved_row.grade, day, decree)
 
     def result_row(self) -> ListeGeneraleRow:
         assert self._result is not None

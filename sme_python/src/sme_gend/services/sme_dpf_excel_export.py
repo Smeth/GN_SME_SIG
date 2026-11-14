@@ -33,6 +33,8 @@ def resolve_sme_dpf_template(settings: Settings) -> Path | None:
         return Path(tpl)
     root = project_root()
     for name in (
+        "modeles/SME_DPF_MAI_2026.xlsx",
+        "modeles/SME_DPF.xlsx",
         "SME_DPF_MAI_2026.xlsx",
         "SME_DPF.xlsx",
         "templates/SME_DPF_MAI_2026.xlsx",
@@ -83,7 +85,8 @@ def export_sme_dpf_workbook(
     bundle: SmeDpfBundle | None = None,
 ) -> Path:
     """Génère les tables DPF et contrôle spécial pour le mois consulté."""
-    from sme_gend.services.clean_sme_exports import build_dpf
+    from sme_gend.services.sme_dpf_template import build_template_dpf
+    from sme_gend.services.clean_sme_exports import _movements
     from sme_gend.services.export_workbook_tables import export_details
     from sme_gend.repositories.numerique_satellite_repository import NumeriqueSatelliteRepository
     from sme_gend.config.liste_generale_scope import settings_for_chosen_export_mois
@@ -99,8 +102,12 @@ def export_sme_dpf_workbook(
     grades = GradeRepository(scoped).fetch_all()
     details = export_details(NumeriqueSatelliteRepository(scoped))
     dest = Path(destination).resolve()
-    export_phase('render', detail='Feuilles numériques et nominatives DPF')
-    build_dpf(scoped, dest, data, grades, details)
+    template = resolve_sme_dpf_template(scoped)
+    if template is None:
+        raise FileNotFoundError('Modèle SME DPF introuvable. Placez SME_DPF_MAI_2026.xlsx dans le dossier modeles.')
+    export_phase('render', detail='Remplacement des agents dans le modèle officiel DPF')
+    build_template_dpf(template, dest, data, grades, details,
+                       movements=_movements(scoped, mois, data.liste_gnle, dpf=True))
     export_phase('finalize', detail='Historique du document DPF')
     from sme_gend.services.doc_gen_log import log_doc_generation
     log_doc_generation(settings=scoped, doc_type="sme_dpf", format="xlsx", persons=[f"DPF ({data.total} agents)"],

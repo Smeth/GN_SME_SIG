@@ -41,6 +41,21 @@ def test_padmin_choices_from_ref_only_when_mysql_available(monkeypatch) -> None:
     assert svc.position_admin_choices() == ["Présent"]
 
 
+def test_padmin_choices_collapse_legacy_mission_label() -> None:
+    svc = _svc()
+
+    class _Padmin:
+        def fetch_all(self):
+            return [
+                PadminRefRow(libelle="Mission", compte_comme_present=False, ordre_tri=1),
+                PadminRefRow(libelle="En mission", compte_comme_present=False, ordre_tri=2),
+            ]
+
+    svc._padmin = _Padmin()
+
+    assert svc.position_admin_choices() == ["Mission"]
+
+
 def test_padmin_empty_ref_returns_empty_not_liste_distinct(monkeypatch) -> None:
     svc = _svc()
 

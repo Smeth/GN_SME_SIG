@@ -141,11 +141,13 @@ def _resolve_subdivision_labels(
 ) -> list[str]:
     """Ordre template (layout) prioritaire ; repli sur résolveur externe."""
     if sec.subdivision_order:
-        return [x for x in sec.subdivision_order if (x or "").strip()]
+        from sme_gend.services.subdivision_organization_order import organized_labels
+        return organized_labels([x for x in sec.subdivision_order if (x or "").strip()], sec.subdivision_parents)
     if resolve_labels is not None:
         resolved = resolve_labels(sec)
         if resolved:
-            return resolved
+            from sme_gend.services.subdivision_organization_order import organized_labels
+            return organized_labels(resolved, sec.subdivision_parents)
     return []
 
 

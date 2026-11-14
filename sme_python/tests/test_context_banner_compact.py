@@ -11,6 +11,27 @@ from sme_gend.ui.theme import apply_app_theme
 
 _APP = None
 
+
+def test_consultation_names_both_months_without_claiming_disk_archive(monkeypatch):
+    from types import SimpleNamespace
+    from sme_gend.ui import context_banner as module
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ContextBanner, 'refresh', lambda self: None)
+    monkeypatch.setattr(module, 'resolve_liste_view_mois', lambda _: '2026-09')
+    monkeypatch.setattr(module, 'SmeWorkspaceService', lambda _: SimpleNamespace(
+        load_active_month_snapshot=lambda: SimpleNamespace(active_month='2026-11')))
+    banner = ContextBanner(Settings(database_path=Path('unused')))
+    banner.refresh_from_state(SimpleNamespace(locked=True, tabsme_statut=None,
+                                              detail='Période absente'))
+    assert 'Mois consulté' in banner._lbl_mois.text()
+    assert 'Septembre 2026' in banner._lbl_mois.text()
+    assert 'Mois de travail' in banner._lbl_source.text()
+    assert 'Novembre 2026' in banner._lbl_source.text()
+    assert 'Archive' not in banner._lbl_source.text()
+    assert '2026-09' in banner._lbl_lock.toolTip()
+    banner.close()
+
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 @pytest.mark.parametrize('width', [960, 1536])
 def test_context_stays_on_one_line(monkeypatch, tmp_path, theme, width):

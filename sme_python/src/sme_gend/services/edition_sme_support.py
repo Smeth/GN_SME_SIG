@@ -20,7 +20,7 @@ OPTIONAL_COLUMN_DEFS: list[tuple[str, str, str]] = [
     ("lieu_naissance", "Lieu naiss.", "readonly"),
     ("date_grade", "Date grade", "readonly"),
     ("date_service", "Entrée service", "readonly"),
-    ("ndecision", "N° décision", "readonly"),
+    ("ndecision", "N° décision d'engagement", "readonly"),
     ("diplome", "Diplôme", "readonly"),
     ("date_obtention", "Date diplôme", "readonly"),
     ("telephone", "Téléphone", "text"),

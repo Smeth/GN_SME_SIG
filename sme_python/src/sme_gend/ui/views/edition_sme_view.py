@@ -79,6 +79,14 @@ _SETTINGS_APP = "EditionSME"
 
 _LOG = logging.getLogger(__name__)
 
+# Champs dont la saisie écrit aussi l'historique daté du dossier (option C).
+_HISTORY_FIELDS = ('position_admin', 'grade', 'date_grade', 'structure', 'fonction',
+                   'subdivision_arme', 'diplome', 'date_obtention')
+
+
+class _PersistCancelled(Exception):
+    """Enregistrement annulé par l'utilisateur : la transaction est défaite."""
+
 # ── Colonnes ──────────────────────────────────────────────────────────────────
 _CORE_COLS: list[tuple[str, str, str]] = [
     ("id",                  "N°",                "readonly"),
@@ -124,6 +132,8 @@ class _EditionUndoEntry:
     active: bool = True
     extra_old: dict[str, Any] = field(default_factory=dict)
     extra_new: dict[str, Any] = field(default_factory=dict)
+    # Historique daté à restaurer par Ctrl+Z (fiches, passations, affectations, ligne).
+    history_undo: Any = None
 
     @property
     def field_label(self) -> str:
@@ -247,6 +257,7 @@ class _EditionFilterProxy(QSortFilterProxyModel):
         self._no_mat_mil = False
         self._no_mat_solde = False
         self._presents_only = False
+        self._checked_only = False
         self._advanced_rules = []
         self._advanced_match_mode = 'and'
         self._structure_view_filter: Callable[[ListeGeneraleRow, str], bool] | None = None
@@ -284,6 +295,9 @@ class _EditionFilterProxy(QSortFilterProxyModel):
     def set_no_mat_solde(self, v: bool) -> None: self._no_mat_solde = v
     @row_filter_change
     def set_presents_only(self, v: bool) -> None: self._presents_only = v
+
+    @row_filter_change
+    def set_checked_only(self, v: bool) -> None: self._checked_only = v
 
     @row_filter_change
     def set_advanced_rules(self, rules, mode='and'):
@@ -332,6 +346,8 @@ class _EditionFilterProxy(QSortFilterProxyModel):
         if not isinstance(m, _EditionModel) or src_row >= len(m._rows):
             return False
         row = m._rows[src_row]
+        if self._checked_only and row.id not in m._checked_ids:
+            return False
         if self._modified_only and row.id not in m._modified_ids:
             return False
         if self._duplicates_only and row.id not in m._duplicate_ids:
@@ -373,7 +389,6 @@ class _EditionFilterProxy(QSortFilterProxyModel):
 class _EditionModel(QAbstractTableModel):
     save_ok  = Signal(str)
     save_err = Signal(str)
-    padmin_changed = Signal(object, object, object)  # row, old_padmin, new_padmin
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -403,6 +418,14 @@ class _EditionModel(QAbstractTableModel):
         self.position_change_prompt: Callable | None = None
         self.grade_nomination_prompt: Callable[
             [ListeGeneraleRow, str | None, str | None], datetime | GradeNomination | None
+        ] | None = None
+        # Résout la fonction saisie (libellé du référentiel, création confirmée).
+        # Retourne le libellé à enregistrer, ou None pour annuler la saisie.
+        self.fonction_entry_prompt: Callable[[ListeGeneraleRow, str], str | None] | None = None
+        # Poste déjà occupé : True = remplacer (l'ancien titulaire perd la
+        # fonction), False/None = annuler la saisie.
+        self.fonction_replace_prompt: Callable[
+            [ListeGeneraleRow, str, list[Any]], bool | None
         ] | None = None
 
     def set_read_only(self, read_only: bool) -> None:
@@ -515,19 +538,24 @@ class _EditionModel(QAbstractTableModel):
                 self._repo.update_row(after)
         else:
             raise RuntimeError("Aucun service de persistance configuré.")
+        # ndecision = N° de décision d'engagement : indépendant du grade.
         grade_changed = any(getattr(before, name) != getattr(after, name)
-                            for name in ('grade', 'date_grade', 'ndecision'))
+                            for name in ('grade', 'date_grade'))
         if grade_changed:
             reader = getattr(self._personnel, 'get_by_id', None) if self._personnel is not None else getattr(self._repo, 'fetch_by_id', None)
             saved = reader(after.id) if callable(reader) else None
             if isinstance(saved, ListeGeneraleRow):
                 from sme_gend.services.grade_save_notice import grade_save_notice
                 self._last_grade_history_notice = grade_save_notice(after, saved)
-                for name in ('grade', 'date_grade', 'ndecision'):
+                for name in ('grade', 'date_grade'):
                     setattr(after, name, getattr(saved, name))
         sc = (after.structure or "").strip()
         fn = (after.fonction or "").strip()
-        if sc and fn and self._settings is not None:
+        # Rattachement fonction ↔ structure uniquement quand la FONCTION est
+        # saisie : un changement de structure (ou d'un autre champ) ne doit pas
+        # rattacher l'ancienne fonction de l'agent à sa nouvelle structure.
+        fonction_changed = (before.fonction or "").strip().casefold() != fn.casefold()
+        if sc and fn and fonction_changed and self._settings is not None:
             try:
                 from sme_gend.services.referentiel_service import ReferentielService
 
@@ -539,29 +567,148 @@ class _EditionModel(QAbstractTableModel):
                     "fonction_ensure_structure_link(%r, %r) a échoué", sc, fn, exc_info=True
                 )
 
+    def _write_grade_decree(self, row: ListeGeneraleRow, decree: str | None) -> bool:
+        """N° de décret/arrêté de nomination → passation du grade actuel (dossier).
+
+        Ne modifie jamais ``ndecision`` (N° de décision d'engagement de la liste).
+        """
+        if self._settings is None or not (decree or "").strip():
+            return False
+        from sme_gend.repositories.mysql_agent_dossier_repository import MySQLAgentDossierRepository
+        repo = MySQLAgentDossierRepository(self._settings)
+        agent_id = repo.resolve_agent_id(carriere_id=row.id, legacy_id=row.satellite_join_key())
+        day = row.date_grade.date() if hasattr(row.date_grade, "date") else row.date_grade
+        return repo.set_current_grade_decree(agent_id, row.grade, day, decree)
+
+    def _fonction_occupants(
+        self,
+        row: ListeGeneraleRow,
+        new_fonction: str | None,
+        *,
+        target: ListeGeneraleRow | None = None,
+    ) -> list[Any]:
+        """Autres titulaires du poste visé (même règle que la fiche et le service).
+
+        ``target`` : affectation visée (structure / subdivision) ; par défaut
+        l'affectation actuelle de ``row``.
+        """
+        if self._personnel is None or not (new_fonction or "").strip():
+            return []
+        from sme_gend.services.fonction_occupancy import other_occupants, same_fonction_poste
+
+        dest = target or row
+        if same_fonction_poste(
+            row.structure, row.fonction, dest.structure, new_fonction,
+            row.subdivision_arme, dest.subdivision_arme,
+        ):
+            return []
+        try:
+            rows = self._personnel.liste_complete()
+        except Exception:
+            _LOG.warning("Contrôle d'occupation de %r impossible", new_fonction, exc_info=True)
+            return []
+        return other_occupants(
+            rows,
+            structure=dest.structure,
+            fonction=new_fonction,
+            subdivision=dest.subdivision_arme,
+            exclude_row_id=row.id,
+        )
+
+    def _persist_replacing_occupants(
+        self, before: ListeGeneraleRow, after: ListeGeneraleRow, occupants: list[Any]
+    ) -> list[tuple[ListeGeneraleRow, ListeGeneraleRow]]:
+        """Retire la fonction aux anciens titulaires puis l'attribue, en une transaction."""
+        if self._personnel is None or self._settings is None:
+            raise RuntimeError("Remplacement impossible : service personnel indisponible.")
+        from sme_gend.services.personnel_service import _personnel_write
+
+        who = (before.noms or before.id or "?").strip()
+        vacated: list[tuple[ListeGeneraleRow, ListeGeneraleRow]] = []
+        with _personnel_write(self._settings):
+            for occ in occupants:
+                current = self._personnel.get_by_id(occ.row_id)
+                if current is None or not (current.fonction or "").strip():
+                    continue
+                freed = replace(current, fonction=None)
+                self._personnel.update_personnel(
+                    current, freed,
+                    edit_motif=f"Fonction « {current.fonction} » reprise par {who}",
+                )
+                vacated.append((current, freed))
+            if not self._persist_requested_update(before, after):
+                raise _PersistCancelled()
+        return vacated
+
+    def _apply_vacated_fonctions(
+        self, vacated: list[tuple[ListeGeneraleRow, ListeGeneraleRow]]
+    ) -> None:
+        """Répercute dans le tableau le retrait de fonction des anciens titulaires."""
+        for before, _after in vacated:
+            self._record_change(before, "fonction", before.fonction, None, undoable=False)
+            src_row = next((i for i, r in enumerate(self._rows) if r.id == before.id), None)
+            if src_row is None:
+                continue
+            self._rows[src_row] = replace(self._rows[src_row], fonction=None)
+            self._modified_ids.add(before.id)
+            self._emit_row_fields_changed(src_row, {"fonction"})
+
+    def _persist_tracked(self, before, after, write_position=True) -> None:
+        """Enregistre la ligne et garde de quoi l'annuler exactement (option C).
+
+        Toute saisie qui touche l'historique daté (position, grade, affectation,
+        diplôme) est photographiée avant/après dans la même transaction : Ctrl+Z
+        restaure l'historique ET la ligne, sinon le recalcul referait la valeur.
+        Les mois clôturés laissés tels quels sont signalés dans la barre d'état.
+        """
+        self._last_position_undo = None
+        self._last_freeze_notice = None
+        history_changed = any(getattr(before, name) != getattr(after, name) for name in _HISTORY_FIELDS)
+        if not history_changed or self._settings is None:
+            if callable(write_position):
+                raise RuntimeError("Configuration manquante pour enregistrer la fiche de position.")
+            self._persist_update(before, after)
+            return
+        from contextlib import nullcontext
+        from sme_gend.services.month_freeze import collect_skipped, skipped_notice
+        from sme_gend.services.personnel_service import _personnel_write
+        from sme_gend.services.position_change_undo import capture_position_state, diff_position_state
+        from sme_gend.services.temporal_events import position_edit
+        position_changed = before.position_admin != after.position_admin
+        with collect_skipped() as frozen, _personnel_write(self._settings):
+            state_before = capture_position_state(self._settings, before.id)
+            with (position_edit(self._settings, before) if position_changed else nullcontext()):
+                self._persist_update(before, after)
+                if callable(write_position):
+                    write_position()
+            undo = diff_position_state(state_before, capture_position_state(self._settings, before.id))
+        self._last_position_undo = None if undo.empty else undo
+        self._last_freeze_notice = skipped_notice(frozen)
+
+    def _undoable_after_save(self) -> bool:
+        """Annulable si l'historique a été photographié, ou si rien n'a été daté ailleurs."""
+        return (getattr(self, '_last_position_undo', None) is not None
+                or not bool(getattr(self, '_last_grade_history_notice', None)))
+
     def _persist_requested_update(self, before, after) -> bool:
         write_position = True
-        if before.position_admin != after.position_admin and callable(self.position_change_prompt):
+        position_changed = before.position_admin != after.position_admin
+        if position_changed and callable(self.position_change_prompt):
             write_position = self.position_change_prompt(after, before.position_admin, after.position_admin)
             if write_position is False or write_position is None:
                 return False
-        if callable(write_position):
-            if self._settings is None:
-                raise RuntimeError("Configuration manquante pour enregistrer la fiche de position.")
-            from sme_gend.services.personnel_service import _personnel_write
-            from sme_gend.services.temporal_events import position_edit
-            with _personnel_write(self._settings), position_edit(self._settings,before):
-                self._persist_update(before, after)
-                write_position()
-        else:
-            self._persist_update(before, after)
+        self._persist_tracked(before, after, write_position)
         if before.position_admin != after.position_admin and self._personnel is not None:
             reader=getattr(self._personnel,'get_by_id',None)
             saved=reader(after.id) if callable(reader) else None
             if isinstance(saved,ListeGeneraleRow):
-                self._last_position_notice=("Événement enregistré selon ses dates ; la position affichée correspond au mois consulté."
+                self._last_position_notice=("Événement daté enregistré. La ligne montre la position calculée pour le mois consulté ; consultez la fiche pour voir les dates de l’événement."
                     if after.position_admin!=saved.position_admin else None)
                 after.position_admin=saved.position_admin
+                # Une fiche complémentaire peut aussi changer l'affectation du mois
+                # (détachement : Structure DETACHE, subdivision = organisme d'accueil).
+                for name in ('structure', 'subdivision_arme', 'fonction'):
+                    setattr(after, name, getattr(saved, name))
         return True
 
     def subdivision_choices(self, structure: str | None) -> list[str]:
@@ -828,25 +975,58 @@ class _EditionModel(QAbstractTableModel):
                     reference_provided = True
                 else:
                     nomination_dt = choice
+        if field == "fonction" and new_val and callable(self.fonction_entry_prompt):
+            resolved = self.fonction_entry_prompt(row, new_val)
+            if resolved is None:
+                return False
+            new_val = resolved.strip() or None
+            if old_val == new_val:
+                return False
+        occupants: list[Any] = []
+        drop_fonction = False
+        if field == "fonction" and new_val and callable(self.fonction_replace_prompt):
+            occupants = self._fonction_occupants(row, new_val)
+            if occupants and not self.fonction_replace_prompt(row, new_val, occupants):
+                return False
+        elif field in ("structure", "subdivision_arme"):
+            # Mutation : la fonction n'est jamais emportée (poste laissé vacant).
+            from sme_gend.services.mutation_fonction_rule import loses_fonction
+
+            drop_fonction = loses_fonction(row, replace(row, **{field: new_val}))
         extra: dict[str, Any] = {}
         if nomination_dt is not None:
             extra["date_grade"] = nomination_dt
-        if reference_provided:
-            extra['ndecision'] = nomination_reference
+        if drop_fonction:
+            extra["fonction"] = None
+        # La référence de nomination (décret/arrêté du grade) va dans la passation du
+        # dossier ; elle n'écrase plus le N° de décision d'engagement de la liste.
         updated = replace(row, **{field: new_val}, **extra)
+        vacated: list[tuple[ListeGeneraleRow, ListeGeneraleRow]] = []
         try:
-            if not self._persist_requested_update(row, updated):
+            if occupants:
+                vacated = self._persist_replacing_occupants(row, updated, occupants)
+            elif not self._persist_requested_update(row, updated):
                 return False
+        except _PersistCancelled:
+            return False
         except Exception as exc:
             self.save_err.emit(f"{row.noms or '?'} — {exc}")
             return False
+        self._apply_vacated_fonctions(vacated)
+        if reference_provided:
+            try:
+                self._write_grade_decree(updated, nomination_reference)
+            except Exception as exc:
+                self.save_err.emit(f"{row.noms or '?'} — grade enregistré, décret non enregistré : {exc}")
         bundle: dict[str, tuple[Any, Any]] | None = None
         if nomination_dt is not None:
             bundle = {"date_grade": (row.date_grade, nomination_dt)}
-            if reference_provided:
-                bundle['ndecision'] = (row.ndecision, nomination_reference)
-        self._record_change(row, field, old_val, new_val, extra=bundle,
-                            undoable=not bool(getattr(self, '_last_grade_history_notice', None)))
+        if drop_fonction:
+            # Ctrl+Z rétablit structure ET fonction ensemble.
+            bundle = {**(bundle or {}), "fonction": (row.fonction, None)}
+        entry = self._record_change(row, field, old_val, new_val, extra=bundle,
+                            undoable=self._undoable_after_save())
+        entry.history_undo = getattr(self, '_last_position_undo', None)
         self._rows[index.row()] = updated
         self._modified_ids.add(row.id)
         self._recompute_status_sets()
@@ -857,10 +1037,60 @@ class _EditionModel(QAbstractTableModel):
             Qt.ItemDataRole.ForegroundRole,
             Qt.ItemDataRole.ToolTipRole,
         ])
-        self.save_ok.emit(getattr(self, '_last_position_notice', None) or getattr(self, '_last_grade_history_notice', None) or f"Enregistré : {updated.noms or updated.id}")
         if field == "position_admin":
-            self.padmin_changed.emit(updated, old_val, new_val)
+            # La fiche complémentaire peut avoir changé d'autres cellules (détachement).
+            self._emit_row_fields_changed(index.row(), {'structure', 'subdivision_arme', 'fonction'})
+        if drop_fonction:
+            self._emit_row_fields_changed(index.row(), {'fonction'})
+        saved_msg = f"Enregistré : {updated.noms or updated.id}"
+        if drop_fonction:
+            saved_msg += f" — muté sans fonction (« {row.fonction} » laissée vacante)"
+        if vacated:
+            freed = ", ".join((b.noms or b.id or "?").strip() for b, _a in vacated)
+            saved_msg += f" — fonction retirée à {freed}"
+        message = (getattr(self, '_last_position_notice', None)
+                   or getattr(self, '_last_grade_history_notice', None) or saved_msg)
+        freeze = getattr(self, '_last_freeze_notice', None)
+        self.save_ok.emit(f"{message} — {freeze}" if freeze else message)
         return True
+
+    def _persist_undo(self, entry: _EditionUndoEntry, row: ListeGeneraleRow,
+                      reverted: ListeGeneraleRow) -> None:
+        """Annule une modification ; un changement de position retire aussi ses fiches datées."""
+        undo = entry.history_undo
+        if undo is None or self._settings is None:
+            self._persist_update(row, reverted)
+            return
+        from sme_gend.services import audit_log
+        from sme_gend.services.agent_dossier_sync import validate_monthly_history_edit
+        from sme_gend.services.personnel_service import (
+            _audit_mois_context,
+            _audit_personnel_id,
+            _personnel_write,
+        )
+        from sme_gend.services.position_change_undo import revert_position_change
+        from sme_gend.services.sensitive_data_policy import assert_may_edit_personnel
+
+        assert_may_edit_personnel()
+        validate_monthly_history_edit(row, reverted)
+        reader = (getattr(self._personnel, 'get_by_id', None) if self._personnel is not None
+                  else getattr(self._repo, 'fetch_by_id', None))
+        with _personnel_write(self._settings):
+            if callable(reader) and reader(row.id) != row:
+                raise ValueError("La fiche a été modifiée depuis ; actualisez avant d'annuler.")
+            revert_position_change(self._settings, undo, carriere_id=row.id)
+            audit_log.append_personnel_audit(
+                action="update",
+                personnel_id=_audit_personnel_id(reverted),
+                changes=audit_log.diff_personnel_rows(row, reverted),
+                snapshot_before=audit_log.row_to_audit_dict(row),
+                snapshot_after=audit_log.row_to_audit_dict(reverted),
+                sme_mois_context=_audit_mois_context("update", reverted.id, self._settings),
+                edit_motif="Annulation (Ctrl+Z) du changement de position et de ses fiches datées.",
+            )
+        entry.history_undo = None
+        self._last_grade_history_notice = None
+        self._last_position_notice = None
 
     def undo_last(self) -> str | None:
         if self._read_only:
@@ -876,7 +1106,7 @@ class _EditionModel(QAbstractTableModel):
         row = self._rows[src_row]
         reverted = replace(row, **self._undo_revert_kwargs(entry))
         try:
-            self._persist_update(row, reverted)
+            self._persist_undo(entry, row, reverted)
         except Exception as exc:
             entry.active = True
             self._undo_stack.append(entry)
@@ -914,7 +1144,7 @@ class _EditionModel(QAbstractTableModel):
             row = self._rows[src_row]
             reverted = replace(row, **self._undo_revert_kwargs(entry))
             try:
-                self._persist_update(row, reverted)
+                self._persist_undo(entry, row, reverted)
             except Exception as exc:
                 entry.active = True
                 self._undo_stack.append(entry)
@@ -942,13 +1172,14 @@ class _EditionModel(QAbstractTableModel):
     # ── Opérations en masse ───────────────────────────────────────────────────
 
     def bulk_set_field(
-        self, src_rows: list[int], field: str, value: str | None, *, reference_note: str | None = None
+        self, src_rows: list[int], field: str, value: str | None, *, reference_note: str | None = None,
+        successful_ids: set[str] | None = None,
     ) -> tuple[int, int, list[str]]:
         """Retourne (modifiés, déjà conformes, erreurs)."""
         if reference_note is not None:
             from sme_gend.services.agent_dossier_sync import affectation_note_scope
             with affectation_note_scope(reference_note):
-                return self.bulk_set_field(src_rows, field, value)
+                return self.bulk_set_field(src_rows, field, value, successful_ids=successful_ids)
         if self._read_only:
             return 0, 0, ["Modification impossible — période fermée."]
         col = _COL_IDX.get(field)
@@ -959,37 +1190,59 @@ class _EditionModel(QAbstractTableModel):
         unchanged_n = 0
         errors: list[str] = []
         affected: list[int] = []
-        for src_row in sorted(src_rows):
+        fonction_dropped = False
+        for number, src_row in enumerate(sorted(src_rows), 1):
+            report = getattr(self, '_bulk_progress', None)
+            if report is not None:
+                report(f"Enregistrement de l'agent {number} / {len(src_rows)}")
             if not (0 <= src_row < len(self._rows)):
                 continue
             row = self._rows[src_row]
             if getattr(row, field, None) == new_val:
                 unchanged_n += 1
+                if successful_ids is not None:
+                    successful_ids.add(row.id)
                 continue
             updated = replace(row, **{field: new_val})
             old_val = getattr(row, field, None)
+            bundle: dict[str, tuple[Any, Any]] | None = None
+            if field in ("structure", "subdivision_arme"):
+                # Mutation : la fonction n'est jamais emportée (poste laissé vacant).
+                from sme_gend.services.mutation_fonction_rule import loses_fonction
+
+                if loses_fonction(row, updated):
+                    updated = replace(updated, fonction=None)
+                    bundle = {"fonction": (row.fonction, None)}
+                    fonction_dropped = True
             try:
                 if not self._persist_requested_update(row, updated):
                     errors.append(f"{row.noms or row.id}: fiche complémentaire annulée.")
                     continue
-                self._record_change(row, field, old_val, new_val,
+                self._record_change(row, field, old_val, new_val, extra=bundle,
                                     undoable=not bool(getattr(self, '_last_grade_history_notice', None)))
                 self._rows[src_row] = updated
                 self._modified_ids.add(row.id)
                 affected.append(src_row)
                 updated_n += 1
+                if successful_ids is not None:
+                    successful_ids.add(row.id)
             except Exception as exc:
                 errors.append(f"{row.noms or '?'} : {exc}")
         if affected:
             self._recompute_status_sets()
-            tl = self.index(min(affected), col)
-            br = self.index(max(affected), col)
-            self.dataChanged.emit(tl, br, [
+            roles = [
                 Qt.ItemDataRole.DisplayRole,
                 Qt.ItemDataRole.BackgroundRole,
                 Qt.ItemDataRole.ForegroundRole,
                 Qt.ItemDataRole.ToolTipRole,
-            ])
+            ]
+            cols = [col]
+            if fonction_dropped:
+                cols.append(_COL_IDX["fonction"])
+            for c in cols:
+                self.dataChanged.emit(
+                    self.index(min(affected), c), self.index(max(affected), c), roles
+                )
         if updated_n:
             self._after_db_mutation()
         return updated_n, unchanged_n, errors
@@ -1000,6 +1253,7 @@ class _EditionModel(QAbstractTableModel):
         grade: str,
         date_nomination: datetime,
         reference: str | None = None,
+        *, successful_ids: set[str] | None = None,
     ) -> tuple[int, int, list[str]]:
         """Enregistre une passation commune, avec référence facultative."""
         if self._read_only:
@@ -1014,7 +1268,10 @@ class _EditionModel(QAbstractTableModel):
         unchanged_n = 0
         errors: list[str] = []
         affected: list[int] = []
-        for src_row in sorted(src_rows):
+        for number, src_row in enumerate(sorted(src_rows), 1):
+            report = getattr(self, '_bulk_progress', None)
+            if report is not None:
+                report(f"Enregistrement de l'agent {number} / {len(src_rows)}")
             if not (0 <= src_row < len(self._rows)):
                 continue
             row = self._rows[src_row]
@@ -1026,26 +1283,38 @@ class _EditionModel(QAbstractTableModel):
                 and old_dg.date() == date_nomination.date()
             )
             new_reference = (reference or '').strip() or None
-            same_reference = new_reference is None or (row.ndecision or '').strip() == new_reference
-            if same_grade and same_date and same_reference:
-                unchanged_n += 1
+            if same_grade and same_date:
+                # Grade inchangé : seule la référence (décret/arrêté) peut être complétée,
+                # dans la passation du dossier — jamais dans le N° de décision d'engagement.
+                try:
+                    changed = self._write_grade_decree(row, new_reference)
+                except Exception as exc:
+                    errors.append(f"{row.noms or '?'} : {exc}")
+                    continue
+                if changed:
+                    updated_n += 1
+                else:
+                    unchanged_n += 1
+                if successful_ids is not None:
+                    successful_ids.add(row.id)
                 continue
-            updated = replace(row, grade=new_grade, date_grade=date_nomination,
-                              ndecision=new_reference if new_reference is not None else row.ndecision)
+            updated = replace(row, grade=new_grade, date_grade=date_nomination)
             try:
-                self._persist_update(row, updated)
-                primary = 'grade' if not same_grade else 'date_grade' if not same_date else 'ndecision'
-                requested = {'grade': new_grade, 'date_grade': date_nomination,
-                             'ndecision': new_reference if new_reference is not None else row.ndecision}
+                self._persist_tracked(row, updated)
+                self._write_grade_decree(updated, new_reference)
+                primary = 'grade' if not same_grade else 'date_grade'
+                requested = {'grade': new_grade, 'date_grade': date_nomination}
                 extra = {field: (getattr(row, field), value) for field, value in requested.items()
                          if field != primary and getattr(row, field) != value}
-                self._record_change(row, primary, getattr(row, primary), requested[primary],
-                                    extra=extra or None,
-                                    undoable=not bool(getattr(self, '_last_grade_history_notice', None)))
+                entry = self._record_change(row, primary, getattr(row, primary), requested[primary],
+                                            extra=extra or None, undoable=self._undoable_after_save())
+                entry.history_undo = getattr(self, '_last_position_undo', None)
                 self._rows[src_row] = updated
                 self._modified_ids.add(row.id)
                 affected.append(src_row)
                 updated_n += 1
+                if successful_ids is not None:
+                    successful_ids.add(row.id)
             except Exception as exc:
                 errors.append(f"{row.noms or '?'} : {exc}")
         if affected:
@@ -1119,6 +1388,15 @@ class _EditionModel(QAbstractTableModel):
             tl = self.index(0, 0)
             br = self.index(len(self._rows) - 1, 0)
             self.dataChanged.emit(tl, br, [Qt.ItemDataRole.CheckStateRole])
+
+    def uncheck_ids(self, row_ids) -> None:
+        removed = self._checked_ids.intersection(row_ids)
+        if not removed:
+            return
+        self._checked_ids.difference_update(removed)
+        if self._rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self._rows) - 1, 0),
+                                  [Qt.ItemDataRole.CheckStateRole])
 
     def bulk_apply_replacements(
         self, plan: list[tuple[int, str, str | None]]
@@ -1239,7 +1517,7 @@ class _EditionDelegate(QStyledItemDelegate):
         box.addItem("")
         for opt in options:
             box.addItem(opt)
-        if field == 'position_admin':
+        if field in ('position_admin', 'grade'):
             box.activated.connect(lambda _index, editor=box: self._commit_position_choice(editor))
         self._style_inline_editor(box)
         return box
@@ -1378,7 +1656,7 @@ class _EditionDelegate(QStyledItemDelegate):
                 editor.setCurrentIndex(editor.count() - 1)
 
     def setModelData(self, editor: QWidget, model: Any, index: QModelIndex) -> None:
-        if _COLS[self._src_col(index)][0] == 'position_admin':
+        if _COLS[self._src_col(index)][0] in ('position_admin', 'grade'):
             if editor.property('positionCommitDone'):
                 return
             editor.setProperty('positionCommitDone', True)
@@ -1431,7 +1709,7 @@ class _FicheDialog(QDialog):
             ("Date de naissance",    dn),
             ("Lieu de naissance",    row.lieu_naissance),
             ("Entrée au service",    row.date_service),
-            ("N° décision",          row.ndecision),
+            ("N° décision d'engagement", row.ndecision),
             ("Matricule militaire",  row.matricule_militaire),
             ("Matricule solde",      row.matricule_solde),
         ]))
@@ -1998,14 +2276,15 @@ class EditionSmeView(QWidget):
         self._chk_no_mat_mil.setToolTip("Afficher uniquement les fiches sans matricule militaire")
         self._chk_no_mat_solde = QCheckBox("Sans mat. solde")
         self._chk_no_mat_solde.setToolTip("Afficher uniquement les fiches sans matricule solde")
-        self._chk_presents = QCheckBox("Présents seulement")
-        self._chk_presents.setToolTip("Filtrer sur les positions admin. comptées « présent »")
+
+        self._chk_checked_only = QCheckBox("Cochés seulement")
+        self._chk_checked_only.setToolTip("Afficher uniquement les lignes cochées")
 
         filter_row_mat = QHBoxLayout()
         filter_row_mat.setSpacing(12)
         filter_row_mat.addWidget(self._chk_no_mat_mil)
         filter_row_mat.addWidget(self._chk_no_mat_solde)
-        filter_row_mat.addWidget(self._chk_presents)
+        filter_row_mat.addWidget(self._chk_checked_only)
         filter_row_mat.addStretch()
 
         # ── Barre filtre 2 : outils + statut ─────────────────────────────────
@@ -2080,6 +2359,8 @@ class EditionSmeView(QWidget):
         self._model = _EditionModel(self)
         self._model.grade_nomination_prompt = self._prompt_grade_nomination_date
         self._model.position_change_prompt = self._prepare_padmin_change
+        self._model.fonction_entry_prompt = self._resolve_fonction_entry
+        self._model.fonction_replace_prompt = self._confirm_fonction_replacement
         self._model.save_ok.connect(self._on_saved)
         self._model.save_err.connect(self._on_save_error)
         self._model.dataChanged.connect(self._on_model_data_changed)
@@ -2106,7 +2387,7 @@ class EditionSmeView(QWidget):
         self._btn_show_mod.toggled.connect(self._proxy.set_modified_only)
         self._chk_no_mat_mil.toggled.connect(self._proxy.set_no_mat_mil)
         self._chk_no_mat_solde.toggled.connect(self._proxy.set_no_mat_solde)
-        self._chk_presents.toggled.connect(self._proxy.set_presents_only)
+        self._chk_checked_only.toggled.connect(self._proxy.set_checked_only)
         self._btn_columns.clicked.connect(self._on_columns_dialog)
 
         self._count_debounce = QTimer(self)
@@ -2171,8 +2452,10 @@ class EditionSmeView(QWidget):
         _undo_sc = QShortcut(QKeySequence.StandardKey.Undo, self._table)
         _undo_sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         _undo_sc.activated.connect(self._action_undo)
-        QShortcut(QKeySequence(Qt.Key.Key_Return), self._table, self._open_full_dossier)
-        QShortcut(QKeySequence(Qt.Key.Key_Enter), self._table, self._open_full_dossier)
+        dossier_return = QShortcut(QKeySequence(Qt.Key.Key_Return), self._table, self._open_full_dossier)
+        dossier_return.setContext(Qt.ShortcutContext.WidgetShortcut)
+        dossier_enter = QShortcut(QKeySequence(Qt.Key.Key_Enter), self._table, self._open_full_dossier)
+        dossier_enter.setContext(Qt.ShortcutContext.WidgetShortcut)
         QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self._copy_from_above)
         QShortcut(QKeySequence("F5"), self).activated.connect(self.load_data)
         QShortcut(QKeySequence("F2"), self._table, self._edit_current)
@@ -2250,7 +2533,8 @@ class EditionSmeView(QWidget):
         self._btn_bulk_menu = QToolButton()
         self._btn_bulk_menu.setText("Actions groupées ▾")
         self._btn_bulk_menu.setToolTip(
-            "Modifier structure, subdivision, grade ou mission/stage (lignes cochées ☑)"
+            "Modifier structure, subdivision, grade, mission/stage ou ajouter un congé "
+            "(lignes cochées ☑)"
         )
         self._btn_bulk_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         bulk_menu = QMenu(self)
@@ -2266,6 +2550,10 @@ class EditionSmeView(QWidget):
         act_bulk_sat = bulk_menu.addAction("Mission / stage / malade…")
         act_bulk_sat.setToolTip(self._btn_bulk_sat.toolTip())
         act_bulk_sat.triggered.connect(self._action_bulk_mission_stage)
+        self._act_bulk_detachment = bulk_menu.addAction('Détacher les agents…')
+        self._act_bulk_detachment.triggered.connect(self._action_bulk_detachment)
+        self._act_bulk_conge = bulk_menu.addAction("Ajouter un congé…")
+        self._act_bulk_conge.triggered.connect(self._action_bulk_conge)
         act_bulk_diploma = bulk_menu.addAction("Ajouter un diplôme…")
         act_bulk_diploma.triggered.connect(self._action_bulk_diploma)
         self._btn_bulk_menu.setMenu(bulk_menu)
@@ -2573,7 +2861,8 @@ class EditionSmeView(QWidget):
             return
         try:
             from sme_gend.services.personnel_form_service import save_personnel_form
-            new_id = save_personnel_form(service, dlg).id
+            saved = save_personnel_form(service, dlg)
+            new_id = saved.id
         except Exception as exc:
             QMessageBox.critical(self, "Création", str(exc))
             return
@@ -2581,6 +2870,8 @@ class EditionSmeView(QWidget):
             f"Personnel créé (id {new_id}). Rechargez ou complétez le dossier agent si besoin."
         )
         self.load_data(preserve_ui=True)
+        from sme_gend.ui.followup_effectif_movement_dialog import offer_effectif_movement
+        offer_effectif_movement(self, self._settings, [saved], category='GAIN')
 
     def _edit_current(self) -> None:
         src_rows = self._get_selected_src_rows()
@@ -2922,7 +3213,6 @@ class EditionSmeView(QWidget):
         self._set_filter_combo(self._cmb_padmin,    preset.get("padmin",    "(Tous)"))
         self._chk_no_mat_mil.setChecked(bool(preset.get("no_mat_mil")))
         self._chk_no_mat_solde.setChecked(bool(preset.get("no_mat_solde")))
-        self._chk_presents.setChecked(bool(preset.get("presents")))
 
     def _save_current_preset(self) -> None:
         name, ok = QInputDialog.getText(self, "Sauvegarder le filtre", "Nom du préréglage :")
@@ -2938,7 +3228,6 @@ class EditionSmeView(QWidget):
             "padmin":    self._cmb_padmin.currentText(),
             "no_mat_mil": self._chk_no_mat_mil.isChecked(),
             "no_mat_solde": self._chk_no_mat_solde.isChecked(),
-            "presents": self._chk_presents.isChecked(),
             'advanced_filters': self._advanced_filters.export_state(),
         }
         presets = [p for p in self._load_presets() if p.get("name") != name]
@@ -2973,7 +3262,7 @@ class EditionSmeView(QWidget):
             "mod": self._btn_show_mod.isChecked(),
             "no_mat_mil": self._chk_no_mat_mil.isChecked(),
             "no_mat_solde": self._chk_no_mat_solde.isChecked(),
-            "presents": self._chk_presents.isChecked(),
+            "checked_only": self._chk_checked_only.isChecked(),
             "checked": set(self._model._checked_ids),
             "sort_col": sort_col,
             "sort_order": sort_order,
@@ -3000,7 +3289,7 @@ class EditionSmeView(QWidget):
         self._btn_show_mod.setChecked(bool(state.get("mod")))
         self._chk_no_mat_mil.setChecked(bool(state.get("no_mat_mil")))
         self._chk_no_mat_solde.setChecked(bool(state.get("no_mat_solde")))
-        self._chk_presents.setChecked(bool(state.get("presents")))
+        self._chk_checked_only.setChecked(bool(state.get("checked_only")))
         restored = state.get("checked")
         if isinstance(restored, set):
             self._model._checked_ids = set(restored)
@@ -3472,7 +3761,7 @@ class EditionSmeView(QWidget):
         self._btn_show_mod.setChecked(False)
         self._chk_no_mat_mil.setChecked(False)
         self._chk_no_mat_solde.setChecked(False)
-        self._chk_presents.setChecked(False)
+        self._chk_checked_only.setChecked(False)
 
     def _apply_advanced_filters(self):
         self._proxy.set_advanced_rules(self._advanced_filters.rules(), self._advanced_filters.match_mode())
@@ -3522,6 +3811,8 @@ class EditionSmeView(QWidget):
         self._btn_bulk_grade.setEnabled(not locked and n_act >= 2)
         self._btn_bulk_sat.setEnabled(not locked and n_act >= 1)
         self._btn_bulk_menu.setEnabled(not locked and n_act >= 1)
+        self._act_bulk_detachment.setEnabled(not locked and n_act >= 1)
+        self._act_bulk_conge.setEnabled(not locked and n_act >= 1)
         for act, min_n in zip(
             self._bulk_menu_actions,
             (2, 2, 2, 1, 1),
@@ -3535,6 +3826,7 @@ class EditionSmeView(QWidget):
         act_bulk_struct.setText(f"Changer structure {suffix}")
         act_bulk_sub.setText(f"Changer subdivision {suffix}")
         act_bulk_grade.setText(f"Changer grade {suffix}")
+        self._act_bulk_conge.setText(f"Ajouter un congé {suffix}")
         act_bulk_diploma.setText(f"Ajouter un diplôme {suffix}")
 
         if using_checked:
@@ -3562,39 +3854,46 @@ class EditionSmeView(QWidget):
         return prepare_position_change(self, self._settings, row,
                                        old_padmin=old_padmin, new_padmin=new_padmin)
 
-    def _on_padmin_changed(self, row, old_padmin, new_padmin) -> None:
-        from sme_gend.services.padmin_satellite_apply import (
-            additional_position_kind,
-            prompt_additional_position_for_row,
-        )
+    def _action_bulk_detachment(self) -> None:
+        from sme_gend.ui.detachement_dialog import DetachementDialog
+        from sme_gend.services.bulk_detachment import detach_agents
+        from sme_gend.services.detachement import default_detachment_date, sigle_suggestions
+        from sme_gend.ui.bg_task import run_with_determinate_progress
+        from sme_gend.ui.confirm_dialogs import confirm_yes_no
 
-        kind = additional_position_kind(new_padmin)
-        if kind is not None:
-            if kind == additional_position_kind(old_padmin):
-                return
-            if not prompt_additional_position_for_row(self, self._settings, row, kind=kind):
-                message = self._model.undo_last()
-                self._lbl_status.setText(
-                    message or "Changement annulé : fiche complémentaire non enregistrée."
-                )
+        self._apply_editing_lock()
+        if not self._require_editable():
             return
-
-        from sme_gend.services.padmin_satellite_apply import prompt_satellite_for_row
-
-        saved = prompt_satellite_for_row(
-            self,
-            self._settings,
-            row,
-            old_padmin=old_padmin,
-            new_padmin=new_padmin,
-        )
-        from sme_gend.services.padmin_satellite import satellite_kind
-
-        if not saved and satellite_kind(new_padmin) is not None:
-            message = self._model.undo_last()
-            self._lbl_status.setText(
-                message or "Changement annulé : fiche complémentaire non enregistrée."
-            )
+        rows = deepcopy(self._rows_for_active_indices())
+        if not rows:
+            return
+        fiche = DetachementDialog.run(
+            self, agent_label=f"{len(rows)} agent(s)",
+            default_date=default_detachment_date(self._settings),
+            sigles=sigle_suggestions(self._settings),
+            intro="Position : Détaché · Structure : DETACHE · Subdivision : organisme d'accueil.\n"
+                  "Ces informations seront communes aux agents sélectionnés.")
+        if fiche is None:
+            return
+        if not confirm_yes_no(self, 'Confirmer le détachement',
+                f"Détacher {len(rows)} agent(s) auprès de {fiche.autorite} "
+                f"à compter du {fiche.date_detachement.strftime('%d/%m/%Y')} ?\n"
+                'La position Détaché et la structure DETACHE seront enregistrées ensemble.', default_no=True):
+            return
+        self._apply_editing_lock()
+        if not self._require_editable():
+            return
+        settings, permission = self._settings, self._edit_permission
+        result = run_with_determinate_progress(self, 'Détachement groupé', len(rows),
+            lambda report: detach_agents(settings, rows, fiche, report, permission=permission))
+        if result is None:
+            return
+        self._model.uncheck_ids(result.successful_row_ids)
+        self.load_data(preserve_ui=True)
+        message = f'{len(result.successful_row_ids)} agent(s) détaché(s).'
+        if result.errors:
+            message += '\n\n' + '\n'.join(result.errors[:12])
+        QMessageBox.information(self, 'Détachement', message)
 
     def _action_bulk_mission_stage(self) -> None:
         if not self._require_editable():
@@ -3609,10 +3908,12 @@ class EditionSmeView(QWidget):
                 "Cochez ou sélectionnez au moins une ligne.",
             )
             return
-        result = bulk_apply_mission_or_stage(self, self._settings, rows)
+        successful_ids = set()
+        result = bulk_apply_mission_or_stage(self, self._settings, rows, successful_ids=successful_ids)
         if result is None:
             return
         ok, errs = result
+        self._model.uncheck_ids(successful_ids)
         if ok or errs:
             msg = f"{ok} agent(s) mis à jour."
             if errs:
@@ -3718,6 +4019,7 @@ class EditionSmeView(QWidget):
             lambda report: add_bulk_diploma(settings, rows, values, report, permission=permission))
         if result is None:
             return
+        self._model.uncheck_ids(result.successful_row_ids)
         self.load_data(preserve_ui=True)
         message = f"{result.added} diplôme(s) ajouté(s), {result.existing} déjà présent(s), {len(result.errors)} échec(s)."
         if result.duplicate_agents:
@@ -3727,6 +4029,77 @@ class EditionSmeView(QWidget):
         if result.details:
             message += "\n\nRésultat :\n" + "\n".join(result.details[:12])
         QMessageBox.information(self, "Diplôme", message)
+
+    def _action_bulk_conge(self) -> None:
+        from sme_gend.config.liste_generale_scope import build_export_mois_context
+        from sme_gend.services.sensitive_data_policy import assert_may_add_dated_event
+        from sme_gend.ui.bg_task import run_with_determinate_progress
+        from sme_gend.services.bulk_conge import add_bulk_conge
+        from sme_gend.ui.confirm_dialogs import confirm_yes_no
+        from sme_gend.ui.conge_edit_dialog import CongeEditDialog
+
+        self._apply_editing_lock()
+        if not self._require_editable():
+            return
+        if not self._settings:
+            return
+        rows = deepcopy(self._rows_for_active_indices())
+        if not rows:
+            QMessageBox.information(self, "Congé", "Cochez ou sélectionnez les agents concernés.")
+            return
+        dialog_row = next((row for row in rows if row.satellite_join_key()), None)
+        if dialog_row is None:
+            QMessageBox.warning(self, "Congé", "Aucun agent sélectionné ne possède d’identifiant de dossier.")
+            return
+        try:
+            assert_may_add_dated_event(action="ajouter un congé")
+        except PermissionError as exc:
+            QMessageBox.warning(self, "Congé", str(exc))
+            return
+        dialog = CongeEditDialog(
+            self,
+            self._settings,
+            dialog_row.satellite_join_key(),
+            sme_periode_mois=build_export_mois_context(self._settings).export_mois,
+        )
+        dialog.setWindowTitle(f"Ajouter un congé — {len(rows)} agent(s)")
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = deepcopy(dialog.values())
+        if not confirm_yes_no(
+            self,
+            "Ajout groupé de congé",
+            f"Ajouter ce congé aux dossiers de {len(rows)} agent(s) ?\n"
+            "Le type, les dates et l’observation seront identiques pour tous.\n"
+            "La position administrative ne reviendra pas automatiquement à Présent "
+            "à la date de fin prévue.",
+            default_no=True,
+        ):
+            return
+        self._apply_editing_lock()
+        if not self._require_editable():
+            return
+        settings = self._settings
+        if not settings:
+            return
+        result = run_with_determinate_progress(
+            self,
+            "Ajout groupé de congé",
+            len(rows),
+            lambda report: add_bulk_conge(settings, rows, values, report),
+        )
+        if result is None:
+            return
+        self._model.uncheck_ids(result.successful_row_ids)
+        self.load_data(preserve_ui=True)
+        message = f"{result.added} congé(s) ajouté(s), {len(result.errors)} échec(s)."
+        if result.duplicate_agents:
+            message += f"\n{result.duplicate_agents} ligne(s) du même agent ignorée(s)."
+        if result.errors:
+            message += "\n\nÉchecs :\n" + "\n".join(result.errors[:12])
+        if result.details:
+            message += "\n\nRésultat :\n" + "\n".join(result.details[:12])
+        QMessageBox.information(self, "Congé", message)
 
     def _add_diplome(self, row: ListeGeneraleRow) -> None:
         from sme_gend.services.agent_dossier_service import AgentDossierService
@@ -3759,12 +4132,96 @@ class EditionSmeView(QWidget):
     def _on_table_double_click(self, index: QModelIndex) -> None:
         if not index.isValid():
             return
-        if self._proxy.mapToSource(index).column() == _COL_IDX["diplome"]:
+        src_index = self._proxy.mapToSource(index)
+        if src_index.column() == _COL_IDX["date_grade"]:
+            if 0 <= src_index.row() < len(self._model._rows):
+                self._correct_grade_date(self._model._rows[src_index.row()])
             return
-        if self._proxy.mapToSource(index).column() in _EDITABLE:
+        if src_index.column() == _COL_IDX["diplome"]:
+            return
+        if src_index.column() in _EDITABLE:
             return
         if len(self._get_selected_src_rows()) == 1:
             self._open_full_dossier()
+
+    def _correct_grade_date(self, row: ListeGeneraleRow) -> None:
+        """Corrige la date de la passation courante et reprojette son historique."""
+        if not self._require_editable():
+            return
+        from sme_gend.services.sensitive_data_policy import session_may_edit_career_fields
+        if not session_may_edit_career_fields():
+            QMessageBox.warning(self, "Date de grade", "La correction de la date de grade est réservée aux utilisateurs habilités.")
+            return
+        if not row.grade or row.date_grade is None:
+            QMessageBox.information(self, "Date de grade", "Aucune passation datée ne peut être corrigée pour cette ligne.")
+            return
+
+        from sme_gend.services.access_date_parse import parse_access_date
+        from sme_gend.ui.widgets.date_input import FrenchDateEdit
+
+        old_date = parse_access_date(row.date_grade)
+        if old_date is None:
+            QMessageBox.warning(self, "Date de grade", "La date actuelle n'est pas reconnue ; aucune modification enregistrée.")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Corriger la date de passation")
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(QLabel(f"Grade : {row.grade} — {row.noms or row.id}"))
+        layout.addWidget(QLabel("Nouvelle date réelle de passation :"))
+        date_edit = FrenchDateEdit(optional=False)
+        date_edit.set_from_text(old_date.strftime("%d/%m/%Y"))
+        layout.addWidget(date_edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Enregistrer")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        selected = date_edit.to_datetime()
+        if selected is None:
+            QMessageBox.warning(self, "Date de grade", "Saisissez une date valide.")
+            return
+        new_date = selected.date()
+        if new_date == old_date:
+            return
+
+        from sme_gend.services.agent_dossier_service import AgentDossierService
+        try:
+            dossier = AgentDossierService(self._settings)
+            events = dossier.list_passations(row)
+            grade_key = row.grade.strip().casefold()
+            candidates = [event for event in events
+                          if event.grade_libelle.strip().casefold() == grade_key
+                          and event.date_passation == old_date]
+            # ndecision de la ligne = décision d'engagement : il ne sert plus à
+            # retrouver la passation (dont le décret est distinct).
+            if len(candidates) != 1:
+                QMessageBox.warning(
+                    self, "Date de grade",
+                    "La passation correspondante est absente ou ambiguë. Ouvrez le dossier agent, "
+                    "rubrique Passations de grade, pour choisir l'entrée exacte.",
+                )
+                return
+            event = candidates[0]
+            dossier.update_passation(
+                row,
+                event.id,
+                expected=event,
+                grade_libelle=event.grade_libelle,
+                date_passation=new_date,
+                ndecision=event.ndecision,
+                obs=event.obs,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Date de grade", str(exc))
+            return
+        self._sync_liste_rows_from_db([row.id])
+        QMessageBox.information(
+            self,
+            "Date de grade",
+            f"Date corrigée au {new_date.strftime('%d/%m/%Y')}. Les situations existantes sont recalculées à partir de cette date.",
+        )
 
     def _copy_from_above(self) -> None:
         if not self._require_editable():
@@ -3815,6 +4272,13 @@ class EditionSmeView(QWidget):
             act_dossier = menu.addAction("Dossier complet…\tEntrée")
             act_dossier.setEnabled(len(self._get_selected_src_rows()) == 1)
             act_dossier.triggered.connect(self._open_full_dossier)
+            if field == "date_grade":
+                act_correct_grade_date = menu.addAction("Corriger la date de passation…")
+                act_correct_grade_date.setEnabled(not self._editing_locked)
+                src_row = src_idx.row()
+                act_correct_grade_date.triggered.connect(
+                    lambda _=None, r=src_row: self._correct_grade_date(self._model._rows[r])
+                )
             act_edit = menu.addAction("Modifier…\tF2")
             act_edit.setEnabled(
                 len(self._get_selected_src_rows()) == 1 and not self._editing_locked
@@ -4016,6 +4480,43 @@ class EditionSmeView(QWidget):
             self._lbl_status.setText(f"{ok} fiche(s) supprimée(s)")
         self._update_count()
 
+    def _run_bulk_edit(self, method, src_rows, *args, **kwargs):
+        """Keep database work off the GUI thread; publish the detached result here."""
+        from sme_gend.ui.bg_task import run_with_determinate_progress
+
+        model = self._model
+        state_fields = (
+            '_rows', '_undo_stack', '_session_log', '_cell_change_hint', '_undo_seq',
+            '_modified_ids', '_incomplete_ids', '_duplicate_ids', '_dup_mil_ids', '_dup_sol_ids',
+        )
+        state = deepcopy({name: getattr(model, name) for name in state_fields})
+        services = {name: getattr(model, name) for name in ('_settings', '_repo', '_personnel', '_read_only')}
+        choices = {name: deepcopy(getattr(model, name)) for name in
+                   ('grades', 'structures', 'subarmes', 'padmins', '_grade_rows', '_subdivision_flat')}
+
+        def work(report):
+            detached = _EditionModel()
+            for name, value in {**state, **services, **choices}.items():
+                setattr(detached, name, value)
+            detached._bulk_progress = report
+            successful_ids = set()
+            result = getattr(detached, method)(src_rows, *args, successful_ids=successful_ids, **kwargs)
+            return result, {name: getattr(detached, name) for name in state_fields}, successful_ids
+
+        outcome = run_with_determinate_progress(self, 'Action groupée', len(src_rows), work)
+        if outcome is None:
+            return 0, 0, ["Le traitement groupé n'a pas pu être confirmé. Actualisez la liste avant de réessayer."]
+        result, saved_state, successful_ids = outcome
+        for name, value in saved_state.items():
+            setattr(model, name, value)
+        model._checked_ids.difference_update(successful_ids)
+        if model.rowCount():
+            model.dataChanged.emit(model.index(0, 0),
+                                   model.index(model.rowCount() - 1, model.columnCount() - 1), [])
+        self._update_action_buttons()
+        self._update_count()
+        return result
+
     def _action_bulk_structure(self) -> None:
         if not self._require_editable():
             return
@@ -4047,15 +4548,17 @@ class EditionSmeView(QWidget):
             self._model.structures = sorted(
                 set(self._model.structures) | {new_val}, key=str.casefold
             )
+        losses = self._mutation_fonction_losses(src_rows, structure=new_val)
         if QMessageBox.question(
             self, "Confirmer le changement de structure",
             f"Affecter la structure « {new_val} » à {len(src_rows)} personne(s) ?\n"
-            "Cette opération est immédiatement enregistrée en base.",
+            + self._mutation_losses_text(losses)
+            + "Cette opération est immédiatement enregistrée en base.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
-        updated, unchanged, errors = self._model.bulk_set_field(
+        updated, unchanged, errors = self._run_bulk_edit("bulk_set_field",
             src_rows, "structure", new_val, reference_note=reference_note
         )
         if errors:
@@ -4063,49 +4566,42 @@ class EditionSmeView(QWidget):
         self._lbl_status.setText(self._bulk_result_message(updated, unchanged, errors))
         if updated:
             self._offer_subdivision_reset_after_structure(src_rows, new_val)
-            self._offer_fonction_reset_after_structure(src_rows, new_val)
         self._update_count()
 
-    def _offer_fonction_reset_after_structure(
-        self, src_rows: list[int], new_structure: str | None
-    ) -> None:
-        struct = (new_structure or "").strip()
-        if not struct or not self._settings:
-            return
-        try:
-            from sme_gend.services.referentiel_service import ReferentielService
+    def _mutation_fonction_losses(
+        self,
+        src_rows: list[int],
+        *,
+        structure: str | None = None,
+        subdivision: str | None = None,
+    ) -> list[str]:
+        """Agents qui perdront leur fonction avec cette mutation (« NOM — fonction »)."""
+        from sme_gend.services.mutation_fonction_rule import loses_fonction
 
-            allowed = set(ReferentielService(self._settings).fonction_choices_for_structure(struct))
-        except Exception:
-            return
-        if not allowed:
-            return
-        to_fix: list[int] = []
+        out: list[str] = []
         for r in src_rows:
             if not (0 <= r < len(self._model._rows)):
                 continue
-            fn = (self._model._rows[r].fonction or "").strip()
-            if fn and fn not in allowed:
-                to_fix.append(r)
-        if not to_fix:
-            return
-        reply = QMessageBox.question(
-            self,
-            "Fonction incohérente",
-            f"{len(to_fix)} personne(s) ont une fonction non rattachée "
-            f"à la structure « {struct} ».\n\nEffacer la fonction pour ces lignes ?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            row = self._model._rows[r]
+            changes: dict[str, Any] = {}
+            if structure is not None:
+                changes["structure"] = structure
+            if subdivision is not None:
+                changes["subdivision_arme"] = subdivision
+            if changes and loses_fonction(row, replace(row, **changes)):
+                out.append(f"{(row.noms or row.id or '?').strip()} — {row.fonction.strip()}")
+        return out
+
+    @staticmethod
+    def _mutation_losses_text(losses: list[str]) -> str:
+        if not losses:
+            return ""
+        shown = "\n".join(f"  • {x}" for x in losses[:10])
+        more = f"\n  … et {len(losses) - 10} autre(s)" if len(losses) > 10 else ""
+        return (
+            f"\n{len(losses)} personne(s) perdront leur fonction "
+            f"(mutée(s) sans fonction, poste laissé vacant) :\n{shown}{more}\n\n"
         )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-        u, _uc, errs = self._model.bulk_set_field(to_fix, "fonction", None)
-        if errs:
-            QMessageBox.warning(self, "Erreurs", "\n".join(errs[:10]))
-        if u:
-            self._lbl_status.setText(
-                self._lbl_status.text() + f" · {u} fonction(s) effacée(s)"
-            )
 
     def _offer_subdivision_reset_after_structure(
         self, src_rows: list[int], new_structure: str | None
@@ -4140,7 +4636,7 @@ class EditionSmeView(QWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        u, uc, errs = self._model.bulk_set_field(to_fix, "subdivision_arme", None)
+        u, uc, errs = self._run_bulk_edit("bulk_set_field", to_fix, "subdivision_arme", None)
         if errs:
             QMessageBox.warning(self, "Erreurs", "\n".join(errs[:10]))
         if u:
@@ -4195,6 +4691,11 @@ class EditionSmeView(QWidget):
             confirm_lines.append(
                 f"{mismatch} fiche(s) seront aussi passées sur la structure « {struct_code} »."
             )
+        losses = self._mutation_fonction_losses(
+            src_rows, structure=struct_code, subdivision=new_val
+        )
+        if losses:
+            confirm_lines.append(self._mutation_losses_text(losses).rstrip())
         confirm_lines.append("Enregistrement immédiat en base.")
         if QMessageBox.question(
             self,
@@ -4208,7 +4709,7 @@ class EditionSmeView(QWidget):
         updated = 0
         unchanged = 0
         if mismatch:
-            u_s, uc_s, err_s = self._model.bulk_set_field(src_rows, "structure", struct_code)
+            u_s, uc_s, err_s = self._run_bulk_edit("bulk_set_field", src_rows, "structure", struct_code)
             updated += u_s
             unchanged += uc_s
             errors.extend(err_s)
@@ -4217,7 +4718,7 @@ class EditionSmeView(QWidget):
                     set(self._model.structures) | {struct_code}, key=str.casefold
                 )
         self._model.register_subdivision_label(new_val)
-        u, uc, err = self._model.bulk_set_field(src_rows, "subdivision_arme", new_val)
+        u, uc, err = self._run_bulk_edit("bulk_set_field", src_rows, "subdivision_arme", new_val)
         updated += u
         unchanged += uc
         errors.extend(err)
@@ -4230,6 +4731,92 @@ class EditionSmeView(QWidget):
                 self._view.update(self._model.index(src_row, col))
         self._lbl_status.setText(self._bulk_result_message(updated, unchanged, errors))
         self._update_count()
+
+    def _confirm_fonction_replacement(
+        self, row: ListeGeneraleRow, fonction: str, occupants: list[Any]
+    ) -> bool:
+        """Poste déjà occupé : avertir et proposer le remplacement."""
+        from sme_gend.services.fonction_occupancy import occupancy_message
+
+        who = (row.noms or row.id or "?").strip()
+        anciens = ", ".join((o.noms or f"fiche {o.row_id}").strip() for o in occupants)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Poste déjà occupé")
+        box.setText(occupancy_message(occupants, fonction))
+        box.setInformativeText(
+            f"Remplacer ?\n\n{who} prendra la fonction « {fonction} » "
+            f"et {anciens} se retrouvera sans fonction."
+        )
+        btn_replace = box.addButton("Remplacer", QMessageBox.ButtonRole.AcceptRole)
+        btn_cancel = box.addButton("Annuler", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_cancel)
+        box.exec()
+        return box.clickedButton() is btn_replace
+
+    def _resolve_fonction_entry(self, row: ListeGeneraleRow, typed: str) -> str | None:
+        """Fonction saisie en ligne : libellé du référentiel, ou création confirmée.
+
+        Retourne le libellé à enregistrer, ou None pour annuler la saisie.
+        """
+        text = (typed or "").strip()
+        if not text or not self._settings:
+            return text or None
+        sc = (row.structure or "").strip()
+        sub = (row.subdivision_arme or "").strip()
+        try:
+            from sme_gend.services.fonction_structure_choices import canonical_fonction_libelle
+            from sme_gend.services.referentiel_service import ReferentielService
+
+            svc = ReferentielService(self._settings)
+            designation = famille = None
+            if sc:
+                from sme_gend.repositories.structure_repository import StructureRepository
+
+                st = StructureRepository(self._settings).fetch_by_code(sc)
+                if st is not None:
+                    designation, famille = st.designation, st.famille_unite
+            canon = canonical_fonction_libelle(
+                text,
+                structure_code=sc or None,
+                designation=designation,
+                famille=famille,
+                subdivision=sub or None,
+            ) or text
+            catalog = svc.fonctions_all()
+        except Exception:
+            _LOG.warning("Résolution de la fonction %r impossible", text, exc_info=True)
+            return text
+        key = canon.casefold()
+        for ref in catalog:
+            if (ref.libelle or "").strip().casefold() == key:
+                return ref.libelle.strip()
+        # Fonction absente du référentiel : proposer sa création.
+        if not sc:
+            QMessageBox.warning(
+                self,
+                "Nouvelle fonction",
+                f"La fonction « {canon} » n'existe pas dans le référentiel.\n\n"
+                "Renseignez d'abord la structure de l'agent pour pouvoir la créer.",
+            )
+            return None
+        if QMessageBox.question(
+            self,
+            "Nouvelle fonction",
+            f"La fonction « {canon} » n'existe pas dans le référentiel.\n\n"
+            f"La créer et la rattacher à la structure « {sc} » ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return None
+        try:
+            svc.fonction_ensure_catalog_and_link(sc, canon)
+        except Exception as exc:
+            QMessageBox.warning(
+                self, "Nouvelle fonction", f"Création de la fonction impossible :\n{exc}"
+            )
+            return None
+        return canon
 
     def _prompt_grade_nomination_date(
         self,
@@ -4368,7 +4955,7 @@ class EditionSmeView(QWidget):
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
-        updated, unchanged, errors = self._model.bulk_set_grade(
+        updated, unchanged, errors = self._run_bulk_edit("bulk_set_grade",
             src_rows, new_val, nomination, reference=reference_edit.text().strip() or None
         )
         if updated:

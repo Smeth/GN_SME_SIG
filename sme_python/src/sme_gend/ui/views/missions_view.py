@@ -36,6 +36,7 @@ from sme_gend.repositories.numerique_satellite_repository import NumeriqueSatell
 from sme_gend.services.missions_desertion_export import export_missions_workbook
 from sme_gend.services.missions_list_filter import mission_detail_for_row, row_matches_mission_search
 from sme_gend.services.numerique_padmin import PADMIN_MISSION
+from sme_gend.services.position_codes import position_code
 from sme_gend.services.personnel_list_order import GradeSortHelper
 from sme_gend.ui.bg_task import run_in_background
 from sme_gend.ui.confirm_dialogs import confirm_overwrite_file, confirm_yes_no
@@ -63,12 +64,8 @@ def _parse_ym(ym: str) -> tuple[int, int] | None:
     return None
 
 
-def _norm_padmin(p: str | None) -> str:
-    return (p or "").strip().casefold()
-
-
 def _is_mission_row(r: ListeGeneraleRow) -> bool:
-    return _norm_padmin(r.position_admin) == PADMIN_MISSION.casefold()
+    return position_code(r.position_admin) == "mission"
 
 
 def _stat_chip_html(label: str, count: int, *, bg: str) -> str:
@@ -135,6 +132,11 @@ class MissionsView(QWidget):
         self._filter_nature.addItem("Toutes les natures", None)
         self._filter_nature.currentIndexChanged.connect(self._apply_filters)
         period_row.addWidget(self._filter_nature)
+        self._filter_structure = QComboBox()
+        self._filter_structure.setMinimumWidth(180)
+        self._filter_structure.addItem("Toutes les structures", None)
+        self._filter_structure.currentIndexChanged.connect(self._apply_filters)
+        period_row.addWidget(self._filter_structure)
         self._lbl_mois_actif_ref = QLabel()
         self._lbl_mois_actif_ref.setObjectName("gainPerteCount")
         period_row.addWidget(self._lbl_mois_actif_ref)
@@ -218,7 +220,7 @@ class MissionsView(QWidget):
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self._tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._tbl.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._tbl.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._tbl.setAlternatingRowColors(True)
         self._tbl.verticalHeader().setVisible(False)
         self._tbl.setSortingEnabled(True)
@@ -453,6 +455,19 @@ class MissionsView(QWidget):
         self._reload_lists_async()
 
     def _apply_filters(self) -> None:
+        selected_structure = self._filter_structure.currentData()
+        if selected_structure is None:
+            selected_structure = self._filter_structure.property("selectedStructure")
+        structures = sorted({(r.structure or '').strip() for r in self._rows_all + self._rows_history if (r.structure or '').strip()}, key=str.casefold)
+        self._filter_structure.blockSignals(True)
+        self._filter_structure.clear()
+        self._filter_structure.addItem('Toutes les structures', None)
+        for structure in structures:
+            self._filter_structure.addItem(structure, structure)
+        self._filter_structure.setCurrentIndex(max(0, self._filter_structure.findData(selected_structure)))
+        self._filter_structure.blockSignals(False)
+        selected_structure = self._filter_structure.currentData()
+        self._filter_structure.setProperty("selectedStructure", selected_structure)
         # Build choices from the whole period, independent of text/history filters.
         selected = self._filter_nature.currentData()
         natures = {}
@@ -477,6 +492,7 @@ class MissionsView(QWidget):
             r
             for r in base
             if row_matches_mission_search(r, q, mission_detail_for_row(r, self._details))
+            and (selected_structure is None or (r.structure or '').strip() == selected_structure)
             and (selected is None or ((mission_detail_for_row(r, self._details).nature
                  if mission_detail_for_row(r, self._details) else '') or '').strip().casefold() == selected)
         ]
@@ -629,7 +645,7 @@ class MissionsView(QWidget):
             picked,
         )
         old_p = row.position_admin
-        if _norm_padmin(old_p) == PADMIN_MISSION.casefold():
+        if position_code(old_p) == "mission":
             QMessageBox.information(
                 self,
                 "Missions",
