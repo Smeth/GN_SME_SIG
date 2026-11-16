@@ -18,8 +18,11 @@ def test_punition_normalization_is_idempotent():
     assert _punition_detail(typed.lieu_detention, typed.motif, typed.peine, "obs") == typed
 
 
-def test_mise_route_normalization_is_idempotent():
-    typed = _mise_route_detail(" GGF   Brazzaville ", "2026-10-12", " NS 12 ", " obs ")
-    assert typed.destination == "GGF Brazzaville" and typed.date_mise_route == date(2026, 10, 12)
-    assert _mise_route_detail(typed.destination, typed.date_mise_route, typed.reference,
-                              typed.observation) == typed
+def test_mise_route_is_access_obs_only_and_keeps_old_fields():
+    # Fiche = Access TabMiseRoute : OBS seul ; une OBS saisie fait foi.
+    assert _mise_route_detail(" GGF ", "2026-10-12", " NS 12 ", " obs ").observation == "obs"
+    # Anciennes saisies sans OBS : reprises dans OBS, rien n'est perdu.
+    legacy = _mise_route_detail(" GGF   Brazzaville ", "2026-10-12", " NS 12 ", None)
+    assert legacy.observation == "Destination : GGF Brazzaville ; Date : 12/10/2026 ; Réf. : NS 12"
+    assert _mise_route_detail(None, None, None, legacy.observation) == legacy
+    assert _mise_route_detail(None, None, None, None).observation is None

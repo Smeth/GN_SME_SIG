@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.config.structure_famille import STRUCTURE_FAMILLE_CHOICES, normalize_structure_famille
 from sme_gend.models.structure import StructureRow
 
@@ -51,6 +52,7 @@ class StructureEditDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
     def accept(self) -> None:

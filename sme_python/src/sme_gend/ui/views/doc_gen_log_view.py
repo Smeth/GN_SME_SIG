@@ -62,12 +62,25 @@ def _entry_details(entry: dict) -> str:
     persons = entry.get("persons") or []
     if not isinstance(persons, list):
         persons = [str(persons)]
+    from sme_gend.services.doc_gen_readable import file_name, month_label
+
+    dest = str(entry.get("dest") or "")
     lines = [f"Type : {_fmt_type(str(entry.get('doc_type') or ''), str(entry.get('format') or ''))}",
-             f"Effectif total : {entry.get('count', 1)}", f"Fichier : {entry.get('dest') or '—'}",
-             "", "Personnes enregistrées :"]
+             f"Généré le : {_fmt_ts(str(entry.get('ts_utc') or ''))} par {entry.get('actor') or '—'}",
+             f"Mois SME : {month_label(entry.get('mois')) or '—'}",
+             f"Effectif total : {entry.get('count', 1)}",
+             f"Fichier : {file_name(dest) or '—'}",
+             f"Emplacement : {dest or '—'}"]
     meta = entry.get("meta") or {}
+    sheets = meta.get("sheets") if isinstance(meta, dict) else None
+    if isinstance(sheets, list) and sheets:
+        lines.append(f"Feuilles ({len(sheets)}) : " + ", ".join(str(x) for x in sheets))
+    if isinstance(meta, dict) and meta.get("export_mode"):
+        lines.append("Mode d'export : " + ("direct (sans version SME)" if meta["export_mode"] == "direct"
+                                           else str(meta["export_mode"])))
+    lines += ["", "Personnes enregistrées :"]
     if isinstance(meta, dict) and meta.get("revision_id"):
-        lines[3:3] = ["", f"Version SME : {meta['revision_id']}",
+        lines[6:6] = ["", f"Version SME : {meta['revision_id']}",
                       f"Capture UTC : {meta.get('captured_at_utc') or '—'}",
                       f"Dossier archivé : {meta.get('revision_folder') or '—'}",
                       f"SHA-256 classeur : {meta.get('workbook_sha256') or '—'}",
@@ -92,8 +105,10 @@ def _fmt_ts(ts_utc: str) -> str:
 
 
 def _fmt_type(doc_type: str, fmt: str) -> str:
-    label = _DOC_TYPE_LABELS.get(doc_type, doc_type.replace("_", " ").title())
-    f = (fmt or "").strip().upper()
+    from sme_gend.services.doc_gen_readable import doc_type_label, format_label
+
+    label = _DOC_TYPE_LABELS.get(doc_type) or doc_type_label(doc_type)
+    f = format_label(fmt)
     return f"{label} ({f})" if f else label
 
 
@@ -125,6 +140,13 @@ def _years_from_mois(values: list[str]) -> list[int]:
     if not years:
         years.add(datetime.now().year)
     return sorted(years, reverse=True)
+
+
+def _entry_summary(entry: dict) -> str:
+    """Colonne Détail : résumé lisible (type, effectif, feuilles, version, fichier)."""
+    from sme_gend.services.doc_gen_readable import doc_gen_summary
+
+    return doc_gen_summary(entry)
 
 
 def _fmt_meta(meta: dict | None) -> str:
@@ -607,7 +629,7 @@ class DocGenLogView(QWidget):
                     _fmt_type(dtype, fmt),
                     str(mois or "—"),
                     person_txt,
-                    _fmt_meta(meta) or str(count),
+                    _entry_summary(entry),
                     str(dest or "—"),
                     str(entry.get("actor") or "—"),
                 )

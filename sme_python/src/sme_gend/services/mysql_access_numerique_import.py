@@ -206,9 +206,7 @@ def import_malades_from_access(
         aid = _agent_id(cur, leg)
         if not aid or _has_manual_entry(cur, "agent_malade", aid, sme_periode_id, import_lot_id):
             continue
-        d0 = parse_access_date(r[1])
-        if d0 is None:
-            continue
+        d0 = parse_access_date(r[1])  # DateConstat facultative : fiche gardée sans date
         upsert_agent_malade(
             cur,
             agent_id=aid,

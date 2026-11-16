@@ -68,19 +68,39 @@ def _media_search_roots() -> list[Path]:
     seen: set[str] = set()
 
     def _add(root: Path | None) -> None:
-        if root is None or not root.is_dir():
+        # Un partage réseau inaccessible (identifiants refusés, serveur éteint) ne doit pas
+        # empêcher d'ouvrir un dossier : la photo est simplement absente.
+        try:
+            if root is None or not root.is_dir():
+                return
+            resolved = root.resolve()
+        except OSError as exc:
+            _warn_media_unavailable(root, exc)
             return
-        key = str(root.resolve()).casefold()
+        key = str(resolved).casefold()
         if key in seen:
             return
         seen.add(key)
-        roots.append(root.resolve())
+        roots.append(resolved)
 
     _add(personnel_media_root())
     for bundled in _bundled_media_roots():
         _add(bundled)
     _add(_project_data_media_root())
     return roots
+
+
+_warned_roots: set[str] = set()
+
+
+def _warn_media_unavailable(root: Path, exc: OSError) -> None:
+    """Journalise une seule fois par dossier : les médias inaccessibles sont ignorés en lecture."""
+    key = str(root).casefold()
+    if key in _warned_roots:
+        return
+    _warned_roots.add(key)
+    import logging
+    logging.getLogger(__name__).warning("Dossier des médias inaccessible, photos ignorées : %s (%s)", root, exc)
 
 
 def grade_slug(grade_label: str | None) -> str:
@@ -187,9 +207,13 @@ def grade_insignia_path(
 
 
 def ensure_personnel_media_dirs() -> None:
+    """Prépare les dossiers médias ; un partage réseau inaccessible n'empêche pas d'ouvrir une fiche."""
     root = personnel_media_root()
-    (root / "photos").mkdir(parents=True, exist_ok=True)
-    (root / "grades").mkdir(parents=True, exist_ok=True)
+    try:
+        (root / "photos").mkdir(parents=True, exist_ok=True)
+        (root / "grades").mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        _warn_media_unavailable(root, exc)
 
 
 def _normalize_ext(path: Path, allowed: tuple[str, ...], default: str) -> str:

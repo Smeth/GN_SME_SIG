@@ -30,7 +30,7 @@ def test_sme_dpf_view_initializes_with_its_configuration() -> None:
     assert view._proxy._structure_view_filter is not None
     assert view._proxy._custom_structure_view
     assert view._lbl_structure_filter.text() == "Vue :"
-    assert view._act_import_csv is not None
+    assert not hasattr(view, "_act_import_csv")
 
     view.close()
 

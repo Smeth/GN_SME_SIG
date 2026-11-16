@@ -42,6 +42,12 @@ class FonctionsRepository:
     def rename_impact(self, libelle, fonction_id):
         return self._impl.rename_impact(libelle, fonction_id)
 
+    def merge_impact(self, sources):
+        return self._impl.merge_impact(sources)
+
+    def merge(self, sources, target, *, expected_impact=None):
+        return self._impl.merge(sources, target, expected_impact=expected_impact)
+
     def fetch_choice_counts_by_structure(self) -> dict[str, int]:
         return self._links.fetch_choice_counts_by_structure()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.shared_reference_write import shared_reference_write
 from sme_gend.ui.reference_task import run_reference_task
 from sme_gend.services.search_text import normalize_search_text
@@ -150,6 +151,7 @@ class FonctionSmartDialog(QDialog):
         lay.addWidget(self._structure_search)
         lay.addWidget(self._list, stretch=1)
         lay.addLayout(row_btns)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
         self._load_manual_structures()

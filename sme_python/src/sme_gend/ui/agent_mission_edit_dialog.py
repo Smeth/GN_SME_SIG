@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.agent_evenement import AgentMissionRow
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
@@ -46,6 +47,7 @@ class AgentMissionEditDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         layout.addWidget(buttons)
 
     def _accept_validated(self) -> None:

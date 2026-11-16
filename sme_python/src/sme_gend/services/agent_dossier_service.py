@@ -348,6 +348,7 @@ class AgentDossierService:
         date_arrete: date | None = None,
         citation: str | None = None,
         source: str | None = None,
+        grade_distinction: str | None = None,
     ) -> int:
         from sme_gend.services.sensitive_data_policy import assert_may_mutate_dossier_history
 
@@ -364,6 +365,7 @@ class AgentDossierService:
             date_arrete=date_arrete,
             citation=citation,
             source=source or "saisie_dossier",
+            grade_distinction=grade_distinction,
         )
         self._log_history(
             "dossier_distinction_add",

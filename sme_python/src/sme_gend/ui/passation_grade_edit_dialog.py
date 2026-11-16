@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.agent_dossier import AgentPassationGradeRow
 from sme_gend.services.referentiel_service import ReferentielService
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
@@ -66,6 +67,7 @@ class PassationGradeEditDialog(QDialog):
 
         lay = QVBoxLayout(self)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
     def _on_ok(self) -> None:

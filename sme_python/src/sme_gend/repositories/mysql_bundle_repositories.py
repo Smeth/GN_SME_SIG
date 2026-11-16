@@ -625,6 +625,24 @@ class MySQLSubdivisionRepository(BaseMySQLRepository):
                 return load_subdiv_flat_rows(cur)
 
 
+class FonctionRef:
+    """Identifiant + libellé d'une fonction, pour mesurer un impact."""
+
+    def __init__(self, fonction_id, libelle):
+        self.id, self.libelle = fonction_id, libelle
+
+
+def _open_months_clause(cur) -> tuple[str, tuple]:
+    """Filtre SQL qui écarte les lignes carrière des mois clôturés (option C)."""
+    from sme_gend.services.month_freeze import closed_period_ids
+
+    closed = sorted(closed_period_ids(cur))
+    if not closed:
+        return "", ()
+    marks = ",".join(["%s"] * len(closed))
+    return f" AND (sme_periode_id IS NULL OR sme_periode_id NOT IN ({marks}))", tuple(closed)
+
+
 class MySQLFonctionsRepository(BaseMySQLRepository):
     def fetch_all(self) -> list:
         from sme_gend.models.fonction_ref import FonctionRefRow
@@ -719,13 +737,82 @@ class MySQLFonctionsRepository(BaseMySQLRepository):
         return out
 
     def rename_impact(self, libelle, fonction_id):
+        """(situations des mois ouverts, affectations, situations des mois clôturés laissées telles quelles)."""
         with self._connect(read_only=True) as conn:
             with conn.cursor() as cur:
-                cur.execute('SELECT COUNT(*) FROM carriere_situation WHERE fonction_libelle=%s OR fonction_id=%s',(libelle,fonction_id))
-                career=int(cur.fetchone()[0])
-                cur.execute('SELECT COUNT(*) FROM agent_affectation WHERE fonction_libelle=%s',(libelle,))
-                assignments=int(cur.fetchone()[0])
-                return career, assignments
+                return self.merge_impact_cursor(cur, [FonctionRef(fonction_id, libelle)])
+
+    def merge(self, sources: list, target, *, expected_impact=None) -> dict:
+        """Fusionne des doublons dans ``target`` : fiches des mois ouverts, affectations, rattachements.
+
+        Option C : les mois clôturés ne sont pas réécrits. Un doublon encore porté par un mois
+        clôturé reste au catalogue (le supprimer casserait l'image figée de ce mois).
+        """
+        sources = [src for src in sources if int(src.id) != int(target.id)]
+        if not sources:
+            raise ValueError("Choisissez au moins une fonction à fusionner, différente de la fonction gardée.")
+        tokens = [(row, require_reference_token("fonction", row.id, row)) for row in [target, *sources]]
+        report = {"career": 0, "assignments": 0, "links": 0, "deleted": [], "kept": []}
+        with shared_reference_write(self._settings):
+            with self._connect() as conn:
+                with conn.cursor() as cur:
+                    for row, revision in tokens:
+                        check_reference_target(cur, "fonction", row.id, revision)
+                    if expected_impact is not None and tuple(self.merge_impact_cursor(cur, sources)) != tuple(expected_impact):
+                        raise ReferenceConflictError(
+                            "Le périmètre de la fusion a changé. Rechargez et vérifiez à nouveau son impact.")
+                    open_sql, open_p = _open_months_clause(cur)
+                    tid, tlib = int(target.id), target.libelle
+                    for src in sources:
+                        sid, slib = int(src.id), src.libelle
+                        cur.execute("UPDATE carriere_situation SET fonction_id=%s, fonction_libelle=%s "
+                                    "WHERE (fonction_id=%s OR fonction_libelle=%s)" + open_sql,
+                                    (tid, tlib, sid, slib) + open_p)
+                        report["career"] += cur.rowcount
+                        cur.execute("UPDATE agent_affectation SET fonction_libelle=%s WHERE fonction_libelle=%s",
+                                    (tlib, slib))
+                        report["assignments"] += cur.rowcount
+                        cur.execute("INSERT IGNORE INTO ref_fonction_structure (structure_id, fonction_id) "
+                                    "SELECT structure_id, %s FROM ref_fonction_structure WHERE fonction_id=%s",
+                                    (tid, sid))
+                        report["links"] += cur.rowcount
+                        cur.execute("SELECT COUNT(*) FROM carriere_situation WHERE fonction_id=%s OR fonction_libelle=%s",
+                                    (sid, slib))
+                        if int(cur.fetchone()[0]):
+                            report["kept"].append(slib)
+                            continue
+                        cur.execute("DELETE FROM ref_fonction_structure WHERE fonction_id=%s", (sid,))
+                        cur.execute("DELETE FROM ref_fonction WHERE id=%s", (sid,))
+                        report["deleted"].append(slib)
+                    mark_reference_write(True)
+                    from sme_gend.services.business_audit import record_business_action
+                    record_business_action(self._settings, action="fonction_merge", module="reference",
+                                           entity_id=target.id,
+                                           before=dict(sources=[src.libelle for src in sources]),
+                                           after=dict(libelle=tlib, **report))
+        return report
+
+    def merge_impact(self, sources: list) -> tuple[int, int, int]:
+        with self._connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                return self.merge_impact_cursor(cur, sources)
+
+    @staticmethod
+    def merge_impact_cursor(cur, sources: list) -> tuple[int, int, int]:
+        """(situations des mois ouverts, affectations, situations des mois clôturés non modifiées)."""
+        open_sql, open_p = _open_months_clause(cur)
+        career = frozen = assignments = 0
+        for src in sources:
+            key = (int(src.id), src.libelle)
+            cur.execute("SELECT COUNT(*) FROM carriere_situation WHERE (fonction_id=%s OR fonction_libelle=%s)"
+                        + open_sql, key + open_p)
+            n_open = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM carriere_situation WHERE fonction_id=%s OR fonction_libelle=%s", key)
+            career += n_open
+            frozen += int(cur.fetchone()[0]) - n_open
+            cur.execute("SELECT COUNT(*) FROM agent_affectation WHERE fonction_libelle=%s", (src.libelle,))
+            assignments += int(cur.fetchone()[0])
+        return career, assignments, frozen
 
     def update(self, fonction_id: int, old_libelle: str, new_libelle: str, *, expected: FonctionRefRow | None = None) -> None:
         old = old_libelle.strip()
@@ -748,12 +835,14 @@ class MySQLFonctionsRepository(BaseMySQLRepository):
                         from sme_gend.services.business_audit import record_business_action
                         record_business_action(self._settings,action="fonction_update",module="reference",entity_id=fonction_id,before=expected,after=dict(libelle=new))
                     if old != new:
+                        # Option C : les mois clôturés gardent le libellé de leur image figée.
+                        open_sql, open_p = _open_months_clause(cur)
                         cur.execute(
                             """
                             UPDATE carriere_situation SET fonction_libelle=%s
                             WHERE fonction_libelle=%s
-                            """,
-                            (new, old),
+                            """ + open_sql,
+                            (new, old) + open_p,
                         )
                         mark_reference_write(cur.rowcount > 0)
                         cur.execute(
@@ -768,8 +857,8 @@ class MySQLFonctionsRepository(BaseMySQLRepository):
                             """
                             UPDATE carriere_situation SET fonction_id=%s
                             WHERE fonction_libelle=%s
-                            """,
-                            (int(fonction_id), new),
+                            """ + open_sql,
+                            (int(fonction_id), new) + open_p,
                         )
                         mark_reference_write(cur.rowcount > 0)
 

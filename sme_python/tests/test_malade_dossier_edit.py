@@ -123,13 +123,24 @@ def test_add_malade_row_attache_la_fiche_a_l_agent_hors_periode():
     assert ":saisie:" in params[5]
 
 
-def test_upsert_malade_refuse_date_absente_ou_invalide():
-    repo = _repo(_FakeCursor())
+def test_upsert_malade_refuse_date_invalide_mais_accepte_date_absente(monkeypatch):
+    from sme_gend.repositories import mysql_numerique_repository as module
 
-    with pytest.raises(ValueError, match="date de constat"):
-        repo.upsert_malade("42", MaladeDetail(None, None, None))
+    repo = _repo(_FakeCursor())
     with pytest.raises(ValueError, match="date de constat"):
         repo.upsert_malade("42", MaladeDetail("date invalide", None, None))
+
+    ensured = []
+    monkeypatch.setattr(module, "ensure_malade_date_optional", lambda settings: ensured.append(settings))
+    cur = _FakeCursor(one=[(7,)])
+    repo = _repo(cur)
+    monkeypatch.setattr(repo, "_periode_id", lambda _cur: 17)
+    monkeypatch.setattr(module, "checked_target", lambda *a, **k: None)
+    # Sans le décorateur transactionnel (synchro temporelle) : seule l'écriture est testée ici.
+    MySQLNumeriqueRepository.upsert_malade.__wrapped__(repo, "42", MaladeDetail(None, "Paludisme", None))
+    assert ensured, "la colonne date doit être rendue facultative avant l'écriture"
+    insert = [params for sql, params in cur.executed if "INSERT INTO agent_malade" in sql]
+    assert insert and insert[0][2] is None and insert[0][3] == "Paludisme"
 
 
 @pytest.mark.parametrize(

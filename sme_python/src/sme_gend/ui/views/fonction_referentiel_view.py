@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -37,7 +36,7 @@ from sme_gend.services.referentiel_service import ReferentielService
 from sme_gend.services.sme_editing_policy import evaluate_editing_state
 from sme_gend.ui.bg_task import run_with_progress
 from sme_gend.ui.confirm_dialogs import confirm_yes_no
-from sme_gend.ui.fonction_structures_dialog import FonctionStructuresDialog
+from sme_gend.ui.fonction_merge_dialog import FonctionMergeDialog, merge_plan_text
 from sme_gend.ui.page_header import PageHeader
 from sme_gend.ui.theme import theme_palette
 from sme_gend.ui.view_lifecycle import ViewDataState
@@ -54,13 +53,46 @@ class _FonctionTableModel(QAbstractTableModel):
         self._headers: list[str] = []
         self._rows: list[list[str]] = []
         self._orphan: list[bool] = []
+        self._items: list[FonctionRefRow] = []
+        self._sort: tuple[int, Qt.SortOrder] | None = None
 
-    def set_data(self, headers: list[str], rows: list[list[str]], orphan: list[bool]) -> None:
+    def set_data(self, headers: list[str], rows: list[list[str]], orphan: list[bool],
+                 items: list[FonctionRefRow] | None = None) -> None:
         self.beginResetModel()
         self._headers = headers
         self._rows = rows
         self._orphan = orphan
+        self._items = list(items) if items is not None else []
+        self._apply_sort()
         self.endResetModel()
+
+    def item(self, row: int) -> FonctionRefRow | None:
+        return self._items[row] if 0 <= row < len(self._items) else None
+
+    def items(self) -> list[FonctionRefRow]:
+        return list(self._items)
+
+    def sort(self, column: int, order: Qt.SortOrder = Qt.SortOrder.AscendingOrder) -> None:
+        self.layoutAboutToBeChanged.emit()
+        self._sort = (column, order) if column >= 0 else None
+        self._apply_sort()
+        self.layoutChanged.emit()
+
+    def _apply_sort(self) -> None:
+        if self._sort is None or not self._rows:
+            return
+        column, order = self._sort
+
+        def key(i: int):
+            value = self._rows[i][column] if column < len(self._rows[i]) else ""
+            return (0, int(value), "") if value.isdigit() else (1, 0, value.casefold())
+
+        index = sorted(range(len(self._rows)), key=key,
+                       reverse=order == Qt.SortOrder.DescendingOrder)
+        self._rows = [self._rows[i] for i in index]
+        self._orphan = [self._orphan[i] for i in index] if len(self._orphan) == len(index) else self._orphan
+        if len(self._items) == len(index):
+            self._items = [self._items[i] for i in index]
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         if parent.isValid():
@@ -90,7 +122,7 @@ class _FonctionTableModel(QAbstractTableModel):
                     "Modifier / rattacher… pour l'harmoniser."
                 )
             if c == 1:
-                return self._rows[r][c]+"\nDouble-clic : modifier les structures."
+                return self._rows[r][c]+"\nDouble-clic : modifier le libellé et les structures."
             return self._rows[r][c]
         return None
 
@@ -105,35 +137,6 @@ class _FonctionTableModel(QAbstractTableModel):
         if orientation == Qt.Orientation.Horizontal and 0 <= section < len(self._headers):
             return self._headers[section]
         return str(section + 1)
-
-
-class FonctionEditDialog(QDialog):
-    def __init__(self, parent: QWidget, row: FonctionRefRow | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("RefEditDialog")
-        self.setWindowTitle("Nouvelle fonction" if row is None else "Modifier la fonction")
-        self.setMinimumWidth(440)
-        self._libelle = QLineEdit()
-        self._libelle.setPlaceholderText("Ex. COMGEND")
-        if row is not None:
-            self._libelle.setText(row.libelle)
-        form = QFormLayout()
-        form.setSpacing(10)
-        form.addRow("Libellé *", self._libelle)
-        bb = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Enregistrer")
-        bb.button(QDialogButtonBox.StandardButton.Cancel).setText("Annuler")
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay = QVBoxLayout(self)
-        lay.setSpacing(12)
-        lay.addLayout(form)
-        lay.addWidget(bb)
-
-    def libelle(self) -> str:
-        return self._libelle.text().strip()
 
 
 class FonctionsView(QWidget):
@@ -192,27 +195,30 @@ class FonctionsView(QWidget):
         )
         self._btn_add.clicked.connect(self._on_add)
         self._btn_edit = QPushButton("Modifier…")
-        self._btn_edit.clicked.connect(self._on_edit)
-        self._btn_smart = QPushButton("Modifier / rattacher…")
-        self._btn_smart.setToolTip(
-            "Renommer la fonction et choisir manuellement ses structures autorisées. Décocher retire un lien."
+        self._btn_edit.setToolTip(
+            "Renommer la fonction et choisir ses structures autorisées (double-clic sur la ligne)."
         )
-        self._btn_smart.clicked.connect(self._on_smart_link)
-        self._btn_structures = QPushButton("Structures…")
-        self._btn_structures.setToolTip("Structures où cette fonction peut être saisie.")
-        self._btn_structures.clicked.connect(self._on_structures)
-        self._btn_order = QPushButton("Ordre…")
+        self._btn_edit.clicked.connect(self._on_smart_link)
+        self._btn_merge = QPushButton("Fusionner…")
+        self._btn_merge.setToolTip(
+            "Regrouper des doublons (ex. CHEF_SEC et CHEF SEC) sur une seule fonction. "
+            "Les mois clôturés ne sont pas modifiés."
+        )
+        self._btn_merge.clicked.connect(self._on_merge)
+        self._btn_order = QPushButton("Ordre d'affichage…")
         self._btn_order.setToolTip("Fonctions affichées en tête de la liste Effectifs.")
         self._btn_order.clicked.connect(self._on_priority_order)
-        self._btn_backfill = QPushButton("Reprendre…")
-        self._btn_backfill.setToolTip("Créer les rattachements d’après les fiches du mois.")
+        self._btn_backfill = QPushButton("Rattacher d'après les fiches…")
+        self._btn_backfill.setToolTip(
+            "Créer les rattachements fonction ↔ structure d'après les fiches du mois (aperçu avant enregistrement)."
+        )
         self._btn_backfill.clicked.connect(self._on_backfill)
         self._btn_harmon_export = QPushButton("Export harmonisation…")
         self._btn_harmon_export.setToolTip(
             "Excel : libellés attendus (CHEF DE … + subdivision), écarts et titulaires."
         )
         self._btn_harmon_export.clicked.connect(self._on_harmon_export)
-        self._btn_harmon_apply = QPushButton("Créer les manquants…")
+        self._btn_harmon_apply = QPushButton("Créer les postes de tête manquants…")
         self._btn_harmon_apply.setToolTip(
             "Ajoute au référentiel les fonctions attendues et rattache les structures."
         )
@@ -232,8 +238,7 @@ class FonctionsView(QWidget):
         actions.setSpacing(8)
         actions.addWidget(self._btn_add)
         actions.addWidget(self._btn_edit)
-        actions.addWidget(self._btn_smart)
-        actions.addWidget(self._btn_structures)
+        actions.addWidget(self._btn_merge)
         actions.addWidget(self._btn_order)
         actions.addWidget(self._btn_backfill)
         actions.addWidget(self._btn_harmon_export)
@@ -248,13 +253,19 @@ class FonctionsView(QWidget):
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.verticalHeader().setVisible(False)
+        # Pas de tri tant que l'utilisateur n'a pas cliqué un en-tête (ordre du catalogue).
+        self._table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self._table.setSortingEnabled(True)
+        self._table.horizontalHeader().setSortIndicatorShown(False)
+        self._table.horizontalHeader().sortIndicatorChanged.connect(
+            lambda *_: self._table.horizontalHeader().setSortIndicatorShown(True))
         self._table.doubleClicked.connect(self._on_table_double_clicked)
         self._table.selectionModel().selectionChanged.connect(lambda *_: self._sync_actions())
         hdr = self._table.horizontalHeader()
         hdr.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         hdr.setStretchLastSection(True)
 
-        self._empty = QLabel("Aucune fonction. Ajoutez-en une ou cliquez sur Reprendre…")
+        self._empty = QLabel("Aucune fonction. Ajoutez-en une ou cliquez sur « Rattacher d'après les fiches… »")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty.setObjectName("settingsPathsHint")
         self._empty.setWordWrap(True)
@@ -298,6 +309,15 @@ class FonctionsView(QWidget):
     def _on_main_tab(self, _index: int) -> None:
         if tab_content(self._tabs) is self._vacants:
             self._vacants.ensure_loaded()
+        elif self._view_data.needs_load() and not self._loading:
+            self.reload()
+
+    def mark_catalogue_stale(self) -> None:
+        """Après une attribution de poste : les compteurs de fiches du catalogue ont changé."""
+        self._generation += 1
+        self._view_data.mark_stale()
+        self._status.setText("Fiches modifiées : le catalogue se recharge à l'ouverture de l'onglet.")
+        self._sync_actions()
 
     def mark_view_stale(self) -> None:
         self.mark_dirty()
@@ -377,8 +397,7 @@ class FonctionsView(QWidget):
         has = self._selected_row() is not None
         self._btn_add.setEnabled(not locked)
         self._btn_edit.setEnabled(not locked and has)
-        self._btn_smart.setEnabled(not locked and has)
-        self._btn_structures.setEnabled(not locked and has)
+        self._btn_merge.setEnabled(not locked and len(self._rows) > 1)
         self._btn_del.setEnabled(not locked and has)
         self._btn_backfill.setEnabled(not locked)
         from sme_gend.services.auth_guard import session_can_export_documents
@@ -413,10 +432,8 @@ class FonctionsView(QWidget):
             bucket[key]=(libelle,int(count)+(previous[1] if previous else 0))
         self._refill_structure_filter_combo(self._pending_focus_structure or self._filter_structure.currentData(),structures)
         self._view_data.finish_load();self._apply_filter()
-        if prev_id is not None:
-            for i,row in enumerate(self._filtered):
-                if row.id==prev_id:self._table.selectRow(i);break
-        elif self._filtered:self._table.selectRow(0)
+        if prev_id is None or not self._select_where(lambda row:row.id==prev_id):
+            if self._filtered:self._table.selectRow(0)
         if self._pending_focus_structure:self._apply_pending_structure_focus()
         self._sync_actions()
 
@@ -539,7 +556,7 @@ class FonctionsView(QWidget):
                 ]
             )
         self._filtered = shown
-        self._model.set_data(["Fonction", "Structures", "Fiches", "État"], data, orphan_flags)
+        self._model.set_data(["Fonction", "Structures", "Fiches du mois", "État"], data, orphan_flags, shown)
         hdr = self._table.horizontalHeader()
         if self._model.columnCount() >= 4:
             hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
@@ -584,16 +601,18 @@ class FonctionsView(QWidget):
         idx = self._table.selectionModel().currentIndex()
         if not idx.isValid():
             return None
-        row = idx.row()
-        if 0 <= row < len(self._filtered):
-            return self._filtered[row]
-        return None
+        return self._model.item(idx.row())
+
+    def _select_where(self, predicate) -> bool:
+        for i, row in enumerate(self._model.items()):
+            if predicate(row):
+                self._table.selectRow(i)
+                return True
+        return False
 
     def _on_table_double_clicked(self, index: QModelIndex) -> None:
-        if index.isValid() and index.column() == 1:
-            self._on_structures()
-            return
-        self._on_edit()
+        if index.isValid():
+            self._on_smart_link()
 
     def _on_add(self) -> None:
         if not self._require_unlocked():
@@ -604,47 +623,7 @@ class FonctionsView(QWidget):
         if not saved:
             return
         self.reload()
-        for i, row in enumerate(self._filtered):
-            if row.libelle.casefold() == saved.casefold():
-                self._table.selectRow(i)
-                break
-
-    def _on_edit(self) -> None:
-        if not self._require_unlocked():
-            return
-        row = self._selected_row()
-        if row is None:
-            QMessageBox.information(self, "Fonction", "Sélectionnez une fonction.")
-            return
-        if row.id <= 0:
-            self._harmonize_row(row)
-            return
-        dlg = FonctionEditDialog(self, row)
-        while dlg.exec() == QDialog.DialogCode.Accepted:
-            lib = dlg.libelle()
-            if not lib:
-                QMessageBox.warning(self, "Fonction", "Indiquez un libellé.")
-                return
-            try:
-                if lib != row.libelle:
-                    from sme_gend.ui.fonction_rename_confirmation import confirm_global_rename
-                    impact=confirm_global_rename(self,self._service,row,lib)
-                    if impact is None:return
-                    run_reference_task(self,"Référentiel",lambda: self._service.fonction_rename_confirmed(row,lib,impact))
-                else:
-                    run_reference_task(self,"Référentiel",lambda: self._service.fonction_update(row.id,row.libelle,lib,expected=row))
-            except ReferenceConflictError as exc:
-                show_reference_conflict(self, exc, draft=True)
-                continue
-            except ValueError as e:
-                QMessageBox.warning(self, "Fonction", str(e))
-                return
-            except Exception as e:
-                QMessageBox.critical(self, "Enregistrement", str(e))
-                return
-            self.reload()
-            return
-
+        self._select_where(lambda row: row.libelle.casefold() == saved.casefold())
 
     def _harmonize_row(self, row: FonctionRefRow) -> None:
         from sme_gend.ui.fonction_smart_dialog import open_fonction_smart_dialog
@@ -668,19 +647,46 @@ class FonctionsView(QWidget):
             return
         self._harmonize_row(row)
 
-    def _on_structures(self) -> None:
+    def _on_merge(self) -> None:
         if not self._require_unlocked():
             return
-        row = self._selected_row()
-        if row is None:
-            QMessageBox.information(self, "Fonction", "Sélectionnez une fonction.")
+        rows = [row for row in self._rows if row.id > 0]
+        dlg = FonctionMergeDialog(self, rows, self._usage, target=self._selected_row())
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        if row.id <= 0:
-            self._harmonize_row(row)
+        target, sources = dlg.target(), dlg.sources()
+        try:
+            impact = run_reference_task(self, "Impact de la fusion",
+                                        lambda: self._service.fonction_merge_impact(sources))
+        except Exception as e:
+            QMessageBox.critical(self, "Fusion", str(e))
             return
-        dlg = FonctionStructuresDialog(self._service, row.id, row.libelle, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if not confirm_yes_no(self, "Fusionner des fonctions", merge_plan_text(target, sources, impact),
+                              default_no=True):
+            return
+        try:
+            report = run_reference_task(self, "Fusion des fonctions",
+                                        lambda: self._service.fonction_merge(sources, target, impact))
+        except ReferenceConflictError as exc:
+            show_reference_conflict(self, exc)
             self.reload()
+            return
+        except ValueError as e:
+            QMessageBox.warning(self, "Fusion", str(e))
+            return
+        except Exception as e:
+            QMessageBox.critical(self, "Fusion", str(e))
+            return
+        lines = [f"{report['career']} situation(s) et {report['assignments']} affectation(s) "
+                 f"passées sur « {target.libelle} »."]
+        if report["deleted"]:
+            lines.append("Retirées du catalogue : " + ", ".join(report["deleted"]))
+        if report["kept"]:
+            lines.append("Gardées au catalogue (utilisées par un mois clôturé) : " + ", ".join(report["kept"]))
+        QMessageBox.information(self, "Fusion", "\n".join(lines))
+        self.reload()
+        self._refresh_vacants()
+        self._select_where(lambda row: row.id == target.id)
 
     def _on_priority_order(self) -> None:
         if not self._require_unlocked():return
@@ -856,7 +862,9 @@ class FonctionsView(QWidget):
             QMessageBox.warning(
                 self,
                 "Suppression impossible",
-                f"« {row.libelle} » est utilisée par {usage} fiche(s).",
+                f"« {row.libelle} » est utilisée dans {usage} situation(s) mensuelle(s), "
+                "toutes périodes confondues (un agent compte une fois par mois).\n\n"
+                "Pour regrouper deux variantes d'une même fonction, utilisez « Fusionner… ».",
             )
             return False
         if not confirm_yes_no(
@@ -1172,6 +1180,8 @@ class _PostesVacantsTab(QWidget):
             return
         if changed:
             self.reload()
+            if self._owner is not None:
+                self._owner.mark_catalogue_stale()
             parent = self.parent()
             while parent is not None:
                 if hasattr(parent, "mark_stale") and parent is not self:

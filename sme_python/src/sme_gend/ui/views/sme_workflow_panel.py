@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.config.ui_labels import IMPORT_MONTH_ACCESS_ACTION
 
 from collections.abc import Callable
@@ -439,7 +440,8 @@ class SmeWorkflowPanel(QFrame):
         clients_updated.setToolTip("N’utilisez pas simultanément les anciens exécutables 0.1.x et le nouveau cycle documentaire.")
         layout.addWidget(clients_updated)
         reason = QLineEdit()
-        reason.setPlaceholderText("Motif de l’activation *")
+        reason.setPlaceholderText("Motif administratif de l’activation")
+        layout.addWidget(QLabel("Motif de l’activation *"))
         layout.addWidget(reason)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Activer ce cycle")
@@ -538,7 +540,7 @@ class SmeWorkflowPanel(QFrame):
         _ym_to_widgets(ctx0.mois_actif, cb_c, sp_c)
         row_c = QHBoxLayout()
         row_c.setSpacing(10)
-        row_c.addWidget(QLabel("Mois :"))
+        row_c.addWidget(QLabel("Mois * :"))
         row_c.addWidget(cb_c)
         row_c.addWidget(QLabel("Année :"))
         row_c.addWidget(sp_c)
@@ -564,7 +566,7 @@ class SmeWorkflowPanel(QFrame):
         sp_c.valueChanged.connect(_sync_suivant_from_cloture)
         row_s = QHBoxLayout()
         row_s.setSpacing(10)
-        row_s.addWidget(QLabel("Mois :"))
+        row_s.addWidget(QLabel("Mois * :"))
         row_s.addWidget(cb_s)
         row_s.addWidget(QLabel("Année :"))
         row_s.addWidget(sp_s)
@@ -574,6 +576,7 @@ class SmeWorkflowPanel(QFrame):
 
         lay.addWidget(g1)
         lay.addWidget(g2)
+        lay.addWidget(required_fields_note())
         bb = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -650,8 +653,34 @@ class SmeWorkflowPanel(QFrame):
             parts.append(f"Sauvegarde MySQL : {result.mysql_archive}")
         if result.warnings:
             parts.append("Avertissements :\n• " + "\n• ".join(result.warnings))
-        QMessageBox.information(host, "Clôture terminée", "\n\n".join(parts))
         self._refresh_shell_period_banner()
+        self._offer_month_fill_after_closure(host, cloture, suivant, parts)
+
+    def _offer_month_fill_after_closure(self, host, cloture, suivant, parts) -> None:
+        """Continuité : le nouveau mois est vide tant qu'il n'a pas été rempli."""
+        from sme_gend.services.month_fill import can_fill_month
+
+        parts = list(parts) + [
+            f"Étape suivante : « {suivant} » ne contient pas encore les effectifs. "
+            f"Remplissez-le à partir de « {cloture} » (situations reprises, rien n'est écrasé)."
+        ]
+        box = QMessageBox(host)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Clôture terminée")
+        box.setText("\n\n".join(parts))
+        fill = None
+        if can_fill_month():
+            fill = box.addButton(f"Remplir « {suivant} » maintenant…", QMessageBox.ButtonRole.AcceptRole)
+            box.setDefaultButton(fill)
+        else:
+            box.setInformativeText("Un administrateur doit lancer « Remplir un mois à partir d’un autre… » (Pilotage SME).")
+        box.addButton("Plus tard", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if fill is not None and box.clickedButton() is fill:
+            from sme_gend.ui.month_fill_dialog import run_month_fill_dialog
+
+            if run_month_fill_dialog(host, self._settings, source=cloture, target=suivant):
+                self._trigger_after_workflow()
 
     def _on_sme_export_access_dialog(self) -> None:
         if not session_can_perform_action("workflow.import_archive"):
@@ -691,14 +720,14 @@ class SmeWorkflowPanel(QFrame):
         exp_year = _sme_year_spin(for_dialog=True)
         ctx = load_sme_context()
         _ym_to_widgets(ctx.mois_actif, exp_month, exp_year)
-        mois_lay.addWidget(QLabel("Mois"))
+        mois_lay.addWidget(QLabel("Mois *"))
         mois_lay.addWidget(exp_month)
         mois_lay.addWidget(QLabel("Année"))
         mois_lay.addWidget(exp_year)
         mois_lay.addStretch()
         lay.addWidget(g_mois)
 
-        g_dir = QGroupBox("Dossier d'exportation")
+        g_dir = QGroupBox("Dossier d'exportation *")
         dir_lay = QHBoxLayout(g_dir)
         dir_edit = QLineEdit()
         dir_edit.setPlaceholderText("Dossier de destination du fichier .mdb…")
@@ -826,7 +855,7 @@ class SmeWorkflowPanel(QFrame):
         sp = _sme_year_spin(for_dialog=True)
         _ym_to_widgets(self._selected_period() or ctx0.mois_actif, cb, sp)
         row_m = QHBoxLayout()
-        row_m.addWidget(QLabel("Mois :"))
+        row_m.addWidget(QLabel("Mois * :"))
         row_m.addWidget(cb)
         row_m.addWidget(QLabel("Année :"))
         row_m.addWidget(sp)
@@ -841,6 +870,7 @@ class SmeWorkflowPanel(QFrame):
         f.addRow("Auteur *", auteur)
         f.addRow("Motif *", motif)
         lay.addWidget(g)
+        lay.addWidget(required_fields_note())
         bb = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )

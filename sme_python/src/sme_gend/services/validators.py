@@ -10,7 +10,7 @@ from sme_gend.services.matricule_format import normalize_matricule_solde
 
 _DATE_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y-%m-%d %H:%M:%S")
 
-_MAT_RE = re.compile(r"^[A-Za-z0-9\-\s/]{1,30}$")
+_MAT_RE = re.compile(r"^[A-Za-z0-9\-\s/.]{1,30}$")
 
 
 @dataclass(slots=True)
@@ -127,13 +127,13 @@ def validate_personnel_fields(
     if matricule_militaire.strip() and not _MAT_RE.match(matricule_militaire.strip()):
         errors.append(FieldError(
             "matricule_militaire", "Matricule militaire",
-            "Format invalide (alphanumérique, tirets/espaces autorisés, max 30 car.).",
+            "Format invalide (lettres, chiffres, tirets, points, barres obliques et espaces ; 30 caractères au plus).",
         ))
 
     if matricule_solde.strip() and not _MAT_RE.match(matricule_solde.strip()):
         errors.append(FieldError(
             "matricule_solde", "Matricule solde",
-            "Format invalide (alphanumérique, tirets/espaces autorisés, max 30 car.).",
+            "Format invalide (lettres, chiffres, tirets, points, barres obliques et espaces ; 30 caractères au plus).",
         ))
 
     # ── Entiers positifs ──────────────────────────────────────────────────────

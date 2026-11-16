@@ -159,15 +159,12 @@ def _build_carriere_fiche_situation(row: ListeGeneraleRow, settings: Settings, *
             _LOG.debug("Fiche du mois indisponible pour la synthèse", exc_info=True)
     module = "Malades & punis" if punis else "Instance de mise en route"
     if punis:
-        values = [("Lieu de détention", fiche.lieu_detention if fiche else None),
-                  ("Motif", fiche.motif if fiche else None),
+        # Noms des colonnes Access TabPunition / TabMiseRoute.
+        values = [("LieuDeten", fiche.lieu_detention if fiche else None),
+                  ("motif", fiche.motif if fiche else None),
                   ("Peine", fiche.peine if fiche else None)]
     else:
-        day = fiche.date_mise_route.strftime("%d/%m/%Y") if fiche and fiche.date_mise_route else None
-        values = [("Destination", fiche.destination if fiche else None),
-                  ("Date de mise en route", day),
-                  ("Référence", fiche.reference if fiche else None),
-                  ("Observation", fiche.observation if fiche else None)]
+        values = [("OBS", fiche.observation if fiche else None)]
     if not any(v for _label, v in values):
         fields.append(("Détail", f"Fiche non renseignée — à compléter dans le module « {module} »."))
         return SituationEnCours(fields=fields, missing_satellite_detail=True)
@@ -284,10 +281,10 @@ def _build_satellite_situation(
             if dossier:
                 fields.extend(
                     [
-                        ("Nature de la mission", _disp(dossier.nature)),
-                        ("Lieu", _disp(dossier.lieu)),
-                        ("Réf. NDS", _disp(dossier.reference_dossier)),
-                        ("Date de départ", _disp(dossier.date_debut)),
+                        ("Nature", _disp(dossier.nature)),
+                        ("LieuMission", _disp(dossier.lieu)),
+                        ("Refnds", _disp(dossier.reference_dossier)),
+                        ("DateDepart", _disp(dossier.date_debut)),
                     ]
                 )
                 if dossier.periode_sme:
@@ -297,10 +294,10 @@ def _build_satellite_situation(
         elif detail:
             fields.extend(
                 [
-                    ("Nature de la mission", _disp(detail.nature)),
-                    ("Lieu", _disp(detail.lieu_mission)),
-                    ("Réf. NDS", _disp(detail.refnds)),
-                    ("Date de départ", _disp(detail.date_depart)),
+                    ("Nature", _disp(detail.nature)),
+                    ("LieuMission", _disp(detail.lieu_mission)),
+                    ("Refnds", _disp(detail.refnds)),
+                    ("DateDepart", _disp(detail.date_depart)),
                 ]
             )
         else:
@@ -327,9 +324,9 @@ def _build_satellite_situation(
                 fields[0] = ("Position administrative", type_label)
                 fields.extend(
                     [
-                        ("Nature du stage", _disp(dossier.nature)),
-                        ("Lieu", _disp(dossier.lieu)),
-                        ("Dates", dates),
+                        ("Naturestage", _disp(dossier.nature)),
+                        ("LieuStage", _disp(dossier.lieu)),
+                        ("DateDebutFin", dates),
                     ]
                 )
                 if (dossier.observation or "").strip():
@@ -341,9 +338,9 @@ def _build_satellite_situation(
         elif detail:
             fields.extend(
                 [
-                    ("Nature du stage", _disp(detail.nature_stage)),
-                    ("Lieu", _disp(detail.lieu_stage)),
-                    ("Dates", _disp(detail.date_debut_fin)),
+                    ("Naturestage", _disp(detail.nature_stage)),
+                    ("LieuStage", _disp(detail.lieu_stage)),
+                    ("DateDebutFin", _disp(detail.date_debut_fin)),
                 ]
             )
         else:
@@ -362,23 +359,23 @@ def _build_satellite_situation(
                 m = malades[0]
                 fields.extend(
                     [
-                        ("Date constat", _disp(m.date_debut)),
+                        ("DateConstat", _disp(m.date_debut)),
                         ("Pathologie", _disp(m.pathologie)),
                     ]
                 )
                 if (m.observation or "").strip():
-                    fields.append(("Observation", _disp(m.observation)))
+                    fields.append(("Obs", _disp(m.observation)))
             else:
                 missing = True
         elif detail:
             fields.extend(
                 [
-                    ("Date constat", _disp(detail.date_constat)),
+                    ("DateConstat", _disp(detail.date_constat)),
                     ("Pathologie", _disp(detail.pathologie)),
                 ]
             )
             if (detail.obs or "").strip():
-                fields.append(("Observation", _disp(detail.obs)))
+                fields.append(("Obs", _disp(detail.obs)))
         else:
             missing = True
 

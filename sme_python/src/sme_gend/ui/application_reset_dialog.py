@@ -1,6 +1,7 @@
 """Reset choices and credentials for replacing all existing users."""
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QCheckBox, QLabel,
     QFormLayout, QLineEdit, QDialogButtonBox, QMessageBox)
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.application_reset import ResetOptions
 
 
@@ -32,9 +33,10 @@ class ApplicationResetDialog(QDialog):
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.repeat = QLineEdit()
         self.repeat.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("Nouveau super administrateur", self.username)
-        form.addRow("Nouveau mot de passe", self.password)
-        form.addRow("Confirmer le mot de passe", self.repeat)
+        form.addRow("Nouveau super administrateur *", self.username)
+        form.addRow("Nouveau mot de passe *", self.password)
+        form.addRow("Confirmer le mot de passe *", self.repeat)
+        form.addRow(required_fields_note())
         layout.addWidget(self.credentials)
         self.credentials.setVisible(False)
         self.keep_users.toggled.connect(lambda keep: self.credentials.setVisible(not keep))

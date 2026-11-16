@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.shared_reference_write import shared_reference_write
 
 from sme_gend.repositories.reference_write_guard import ReferenceConflictError
@@ -906,7 +907,7 @@ class LayoutEditorView(QWidget):
         hint.setTextFormat(Qt.TextFormat.RichText)
         form = QFormLayout()
         form.addRow("Nouveau code (vide = inchangé) :", le_code_new)
-        form.addRow("Désignation :", le_des)
+        form.addRow("Désignation * :", le_des)
         form.addRow("Ordre tri :", le_ordre)
         bb = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -916,6 +917,7 @@ class LayoutEditorView(QWidget):
         v = QVBoxLayout(dlg)
         v.addWidget(hint)
         v.addLayout(form)
+        v.addWidget(required_fields_note())
         v.addWidget(bb)
         while dlg.exec() == QDialog.DialogCode.Accepted:
             new_code = le_code_new.text().strip() or code_cur

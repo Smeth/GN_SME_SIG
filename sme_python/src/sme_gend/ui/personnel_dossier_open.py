@@ -90,7 +90,10 @@ def open_personnel_dossier_dialog(
                     return current, snapshot, editable
             raise RuntimeError('Le dossier change pendant le chargement ; actualisez puis réessayez.')
 
-        prepared = run_with_progress(parent, 'Fiche dossier', 'Chargement du dossier…', prepare, silent=True)
+        # Fenêtre de progression seulement si le chargement dure : en dessous, elle ne
+        # ferait qu'apparaître et disparaître avant la fiche.
+        prepared = run_with_progress(parent, 'Fiche dossier', 'Chargement du dossier…', prepare,
+                                     silent=True, minimum_duration=1200)
         if prepared is None:
             return DossierOpenResult(QDialog.DialogCode.Rejected, False)
         from sme_gend.services.auth_guard import session_has_permission, session_can_modify_personnel

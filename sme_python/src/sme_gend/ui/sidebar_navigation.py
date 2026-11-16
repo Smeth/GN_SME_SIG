@@ -16,6 +16,8 @@ from PySide6.QtGui import QColor, QFont, QIcon
 
 from PySide6.QtWidgets import QStyle, QTreeWidget, QTreeWidgetItem
 
+from sme_gend.ui.sidebar_icons import sidebar_icon
+
 
 
 from sme_gend.ui.navigation_pages import (
@@ -96,6 +98,8 @@ ROLE_KIND = Qt.ItemDataRole.UserRole + 2  # "leaf" | "folder"
 
 ROLE_SUBMODULE = Qt.ItemDataRole.UserRole + 3  # section Avancement (0…5), sinon -1
 
+ROLE_ICON_KEY = Qt.ItemDataRole.UserRole + 4  # clé sidebar_icons (pastille du groupe actif, menu flottant)
+
 
 
 _KIND_LEAF = "leaf"
@@ -126,7 +130,7 @@ class NavGroup:
 
     title: str
 
-    icon: QStyle.StandardPixmap
+    icon: str  # clé de sidebar_icons
 
     items: tuple[NavLeaf, ...]
 
@@ -136,81 +140,63 @@ class NavGroup:
 
 
 
-NAV_ICON_SIZE = 22
+# Une icône distincte par page (index = navigation_pages), dessinée par sidebar_icons.
+PAGE_ICON_KEYS: tuple[str, ...] = (
+    "home",          # 0  DASHBOARD
+    "list",          # 1  LISTE_GENERALE
+    "building",      # 2  STRUCTURES_EFFECTIFS
+    "layout",        # 3  LAYOUT_EDITOR
+    "checklist",     # 4  LISTE_PRESENTS
+    "plane",         # 5  DETACHES
+    "sitemap",       # 6  STRUCTURES (codes)
+    "stripes",       # 7  GRADES
+    "briefcase",     # 8  FONCTIONS
+    "sheet",         # 9  DETACHES_CONFIG
+    "bars",          # 10 NUMERIQUE
+    "archive",       # 11 ARCHIVES_CLOSURE
+    "sliders",       # 12 SETTINGS
+    "database",      # 13 BACKUP_RESTORE
+    "updown",        # 14 GAIN_PERTE
+    "medical",       # 15 MALADE_PUNIS
+    "hourglass",     # 16 LIMITE_AGE
+    "stamp",         # 17 SOIT_TRANSMIS
+    "upload",        # 18 CSV_IMPORT
+    "doc_clock",     # 19 DOC_GEN_LOG
+    "edit",          # 20 EDITION_SME
+    "tag",           # 21 PADMIN
+    "users",         # 22 USERS_AUTH
+    "calendar",      # 23 PILOTAGE_MOIS
+    "shield",        # 24 SENSITIVE_AUDIT
+    "doc",           # 25 SME_DPF
+    "cap",           # 26 STAGES
+    "pin",           # 27 MISSIONS
+    "user_x",        # 28 DESERTION
+    "sun",           # 29 CONGES
+    "medal",         # 30 DISTINCTIONS
+    "trend",         # 31 AVANCEMENT
+    "trash",         # 32 DELETED_PERSONNEL
+    "bell",          # 33 CAREER_ALERTS
+    "pulse",         # 34 ACTIVITY_AUDIT
+    "signpost",      # 35 MISE_ROUTE
+)
 
-# Sur thème sombre + Fusion (Windows), ces pixmap sont vides ou illisibles :
-# SP_FileIcon (feuille blanche), SP_TitleBarMenuButton (chrome fenêtre Qt).
 
-
-def nav_icon(style: QStyle, sp: QStyle.StandardPixmap, *, size: int = NAV_ICON_SIZE) -> QIcon:
-    """Icône sidebar avec taille fixe (meilleur rendu dans QTreeWidget)."""
-    base = style.standardIcon(sp)
-    if base.isNull():
-        return base
-    return QIcon(
-        base.pixmap(size, size, QIcon.Mode.Normal, QIcon.State.Off)
-    )
-
-
-def page_nav_icons(style: QStyle) -> list[QIcon]:
+def page_nav_icons(style: QStyle | None = None) -> list[QIcon]:
     """Une icône par index de page (aligné sur navigation_pages / register_page)."""
-    sp = QStyle.StandardPixmap
-    specs: tuple[QStyle.StandardPixmap, ...] = (
-        sp.SP_DirHomeIcon,              # 0  DASHBOARD
-        sp.SP_FileDialogListView,       # 1  LISTE_GENERALE
-        sp.SP_DirOpenIcon,              # 2  STRUCTURES_EFFECTIFS
-        sp.SP_FileDialogDetailedView,   # 3  LAYOUT_EDITOR
-        sp.SP_DialogApplyButton,        # 4  LISTE_PRESENTS
-        sp.SP_DriveNetIcon,             # 5  DETACHES
-        sp.SP_DesktopIcon,              # 6  STRUCTURES (codes)
-        sp.SP_ArrowUp,                  # 7  GRADES
-        sp.SP_FileDialogContentsView,   # 8  FONCTIONS (catalogue — pas TitleBarMenu)
-        sp.SP_DialogOpenButton,         # 9  DETACHES_CONFIG
-        sp.SP_ComputerIcon,             # 10 NUMERIQUE
-        sp.SP_DirLinkIcon,              # 11 ARCHIVES_CLOSURE
-        sp.SP_DialogResetButton,        # 12 SETTINGS
-        sp.SP_DialogSaveButton,         # 13 BACKUP_RESTORE
-        sp.SP_ArrowForward,             # 14 GAIN_PERTE
-        sp.SP_MessageBoxWarning,        # 15 MALADE_PUNIS
-        sp.SP_MessageBoxInformation,    # 16 LIMITE_AGE (document / info — pas FileIcon)
-        sp.SP_FileLinkIcon,             # 17 SOIT_TRANSMIS
-        sp.SP_BrowserReload,            # 18 CSV_IMPORT
-        sp.SP_FileDialogListView,       # 19 DOC_GEN_LOG
-        sp.SP_CommandLink,              # 20 EDITION_SME
-        sp.SP_FileDialogNewFolder,      # 21 PADMIN
-        sp.SP_VistaShield,              # 22 USERS_AUTH
-        sp.SP_BrowserReload,            # 23 PILOTAGE_MOIS
-        sp.SP_MessageBoxCritical,       # 24 SENSITIVE_AUDIT
-        sp.SP_FileDialogInfoView,       # 25 SME_DPF
-        sp.SP_DialogOkButton,           # 26 STAGES
-        sp.SP_ArrowRight,               # 27 MISSIONS
-        sp.SP_MessageBoxWarning,        # 28 DESERTION
-        sp.SP_FileDialogListView,       # 29 CONGES
-        sp.SP_DialogApplyButton,        # 30 DISTINCTIONS
-        sp.SP_ArrowUp,                  # 31 AVANCEMENT
-        sp.SP_TrashIcon,                # 32 DELETED_PERSONNEL
-        sp.SP_MessageBoxWarning,        # 33 CAREER_ALERTS
-        sp.SP_FileDialogDetailedView,   # 34 ACTIVITY_AUDIT
-        sp.SP_ArrowRight,               # 35 MISE_ROUTE
-    )
-    icons = [nav_icon(style, s) for s in specs]
-    if len(icons) != PAGE_COUNT:
+    del style  # icônes de l'application, plus les icônes système
+    if len(PAGE_ICON_KEYS) != PAGE_COUNT:
         raise RuntimeError(
-            f"page_nav_icons: {len(icons)} icônes pour PAGE_COUNT={PAGE_COUNT}"
+            f"page_nav_icons: {len(PAGE_ICON_KEYS)} icônes pour PAGE_COUNT={PAGE_COUNT}"
         )
-    return icons
-
-
-
+    return [sidebar_icon(key) for key in PAGE_ICON_KEYS]
 
 
 def default_nav_groups() -> tuple[NavGroup, ...]:
     """Navigation par activité métier (proposition C)."""
-    sp = QStyle.StandardPixmap
     return (
         NavGroup(
             "Consulter le personnel",
-            sp.SP_FileDialogListView,
+            "user_search",
             (
                 NavLeaf(PAGE_CAREER_ALERTS),
                 NavLeaf(PAGE_LISTE_GENERALE, "Liste générale"),
@@ -220,7 +206,7 @@ def default_nav_groups() -> tuple[NavGroup, ...]:
         ),
         NavGroup(
             "Production SME",
-            sp.SP_DialogApplyButton,
+            "layers",
             (
                 NavLeaf(PAGE_EDITION_SME, "Édition SME"),
                 NavLeaf(PAGE_SME_DPF, "SME DPF"),
@@ -232,7 +218,7 @@ def default_nav_groups() -> tuple[NavGroup, ...]:
         ),
         NavGroup(
             "Suivi administratif et activités",
-            sp.SP_ArrowForward,
+            "clipboard",
             (
                 NavLeaf(PAGE_GAIN_PERTE, "Gains & pertes"),
                 NavLeaf(PAGE_DELETED_PERSONNEL, "Fiches retirées de la liste"),
@@ -246,20 +232,20 @@ def default_nav_groups() -> tuple[NavGroup, ...]:
         ),
         NavGroup(
             "Piloter le mois SME",
-            sp.SP_CommandLink,
+            "calendar_check",
             (
                 NavLeaf(PAGE_ARCHIVES_CLOSURE, "Gestion des mois et archives"),
             ),
         ),
         NavGroup(
             "Avancement",
-            sp.SP_ArrowUp,
+            "star",
             (NavLeaf(PAGE_AVANCEMENT, "Avancement au grade"),),
             expanded=True,
         ),
         NavGroup(
             "Attestations",
-            sp.SP_MessageBoxInformation,
+            "certificate",
             (
                 NavLeaf(PAGE_LIMITE_AGE),
                 NavLeaf(PAGE_SOIT_TRANSMIS),
@@ -267,7 +253,7 @@ def default_nav_groups() -> tuple[NavGroup, ...]:
         ),
         NavGroup(
             "Administration et outils",
-            sp.SP_DialogResetButton,
+            "gear",
             (
                 NavLeaf(PAGE_LAYOUT_EDITOR, "Mise en page (présents)"),
                 NavLeaf(PAGE_DETACHES_CONFIG, "Config. Excel détachés"),
@@ -376,6 +362,9 @@ def build_sidebar_nav(
 
         it.setIcon(0, page_icons[stack_idx])
 
+        if len(page_icons) == len(PAGE_ICON_KEYS):
+            it.setData(0, ROLE_ICON_KEY, PAGE_ICON_KEYS[stack_idx])
+
         it.setData(0, ROLE_STACK, stack_idx)
 
         it.setData(0, ROLE_LABEL, label)
@@ -437,11 +426,12 @@ def build_sidebar_nav(
 
             group.title,
 
-            nav_icon(style, group.icon),
+            sidebar_icon(group.icon),
 
             expanded=group.expanded,
 
         )
+        folder.setData(0, ROLE_ICON_KEY, group.icon)
 
         for leaf in group.items:
 

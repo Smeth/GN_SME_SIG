@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.agent_evenement import AgentStageRow
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
@@ -80,6 +81,7 @@ class AgentStageEditDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         layout.addWidget(buttons)
 
     def _sync_session(self) -> None:

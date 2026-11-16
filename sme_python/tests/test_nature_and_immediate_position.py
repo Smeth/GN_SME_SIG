@@ -37,10 +37,10 @@ def test_individual_nature_required(app, kind):
     assert dialog._result is not None
 
 
-def test_bulk_malade_date_required_before_accepting(app):
+def test_bulk_malade_fields_are_all_optional(app):
     dialog = BulkMissionStageDialog(None, count=2)
     dialog._on_ok()
-    assert dialog._result is None
+    assert dialog._result is not None and dialog._result[1].malade.date_constat is None
     dialog._md.set_from_text('2026-11-06')
     dialog._on_ok()
     assert dialog._result[1].malade.date_constat

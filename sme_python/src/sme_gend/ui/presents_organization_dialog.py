@@ -7,6 +7,8 @@ from PySide6.QtWidgets import (
     QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
+from sme_gend.services.liste_present_rg_template import is_company_member
+
 from sme_gend.services.search_text import normalize_search_text
 from sme_gend.ui.confirm_dialogs import confirm_yes_no
 
@@ -133,7 +135,7 @@ class PresentsOrganizationDialog(QDialog):
                 children = [child for child in self.draft.order if self.draft.units[child].parent == uid]
                 from sme_gend.services.liste_present_rg_template import is_rg_compagnie
                 kind = 'Compagnie' if code.startswith('RG-') and is_rg_compagnie(unit.label) else (
-                    'Brigade sans compagnie' if unit.label.upper().startswith('BRIGADE') else 'Subdivision')
+                    'Brigade sans compagnie' if is_company_member(unit.label) else 'Subdivision')
                 node = item_for(('unit', uid), unit.label, kind, root)
                 for child in children:
                     item_for(('unit', child), self.draft.units[child].label, 'Brigade', node)

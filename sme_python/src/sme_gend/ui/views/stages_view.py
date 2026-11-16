@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.config.settings import Settings
 from sme_gend.config.sme_context import load_sme_context
 from sme_gend.models.liste_generale import ListeGeneraleRow
@@ -264,9 +265,9 @@ def _stage_table_headers(kind: StageKind) -> list[str]:
         "Nom",
         "Grade",
         "Structure",
-        "Nature stage",
-        "Lieu",
-        "Dates",
+        "Naturestage",
+        "LieuStage",
+        "DateDebutFin",
         "Padmin",
     ]
     return headers + ['Réf/note'] + (['Session'] if kind == 'interne' else [])
@@ -515,11 +516,12 @@ class StagesView(QWidget):
         f_reference.setPlaceholderText("Facultatif")
         f_deb = FrenchDateEdit()
         f_fin = FrenchDateEdit()
-        fl.addRow("Nature * :", f_nature)
-        fl.addRow("Lieu :", f_lieu)
+        fl.addRow("Naturestage * :", f_nature)
+        fl.addRow("LieuStage :", f_lieu)
         fl.addRow("Réf/note :", f_reference)
-        fl.addRow("Date début :", f_deb)
-        fl.addRow("Date fin :", f_fin)
+        fl.addRow("DateDebutFin : début *", f_deb)
+        fl.addRow("DateDebutFin : fin", f_fin)
+        fl.addRow(required_fields_note())
         fl.addRow("", btn_save)
 
         split.addWidget(form_box)
@@ -684,11 +686,12 @@ class StagesView(QWidget):
         f_reference.setPlaceholderText("Facultatif")
         f_deb = FrenchDateEdit()
         f_fin = FrenchDateEdit()
-        fl.addRow("Nature * :", f_nature)
-        fl.addRow("Lieu :", f_lieu)
+        fl.addRow("Naturestage * :", f_nature)
+        fl.addRow("LieuStage :", f_lieu)
         fl.addRow("Réf/note :", f_reference)
-        fl.addRow("Date début :", f_deb)
-        fl.addRow("Date fin :", f_fin)
+        fl.addRow("DateDebutFin : début", f_deb)
+        fl.addRow("DateDebutFin : fin", f_fin)
+        fl.addRow(required_fields_note())
         fl.addRow("", btn_save)
         split.addWidget(form_box)
         split.setStretchFactor(0, 5)

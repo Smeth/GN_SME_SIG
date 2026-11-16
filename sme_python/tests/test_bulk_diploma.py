@@ -39,10 +39,15 @@ def test_ui_menu_targets_checked_agents_and_rechecks_access(monkeypatch,revoke_a
     view._apply_editing_lock=lambda:None
     view._start_career_alerts_scan=lambda:None
     view._require_editable=Mock(side_effect=[True,not revoke_after_dialog])
-    view._model.load([_row('1'),_row('2')],None,[],[],[],[])
-    view._model._checked_ids={'2'} if use_checks else set()
-    view._table.selectRow(0)
+    view._model.load([_row('1'),_row('2'),_row('3')],None,[],[],[],[])
+    view._model._checked_ids={'2','3'} if use_checks else set()
     view._editing_locked=False
+    view._table.selectRow(0)
+    view._update_action_buttons()
+    if not use_checks:
+        assert not view._bulk_menu_actions[-1].isEnabled()   # une seule personne : pas d'action groupée
+        assert not view._btn_bulk_menu.isEnabled()
+        view._table.selectAll()
     view._update_action_buttons()
     action=view._bulk_menu_actions[-1]
     assert 'diplôme' in action.text() and action.isEnabled()
@@ -59,7 +64,7 @@ def test_ui_menu_targets_checked_agents_and_rechecks_access(monkeypatch,revoke_a
         add.assert_not_called()
         view.load_data.assert_not_called()
     else:
-        assert [r.id for r in add.call_args.args[1]]==(['2'] if use_checks else ['1'])
+        assert [r.id for r in add.call_args.args[1]]==(['2','3'] if use_checks else ['1','2','3'])
         assert add.call_args.args[2]['libelle']=='BREVET TEST'
         view.load_data.assert_called_once_with(preserve_ui=True)
     view.close()

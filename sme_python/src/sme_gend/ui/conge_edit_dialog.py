@@ -97,6 +97,10 @@ class CongeEditDialog(QDialog):
         # Champ « Type » retiré de l'écran (CongéAdmin = Congé, un seul type) ; la valeur
         # reste portée par self._type pour conserver le type d'une ancienne fiche.
         self._type.setVisible(False)
+        if not self._mois:
+            self._debut.setToolTip(
+                "Obligatoire ici : aucun mois SME n'est disponible pour rattacher un congé sans date."
+            )
         form.addRow("Date début :", self._debut)
         form.addRow("Date fin :", self._fin)
         form.addRow("Jours :", self._jours)

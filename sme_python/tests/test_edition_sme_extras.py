@@ -8,7 +8,6 @@ from sme_gend.models.grade_ref import GradeRefRow
 from PySide6.QtCore import Qt
 
 from sme_gend.models.liste_generale import ListeGeneraleRow
-from sme_gend.services.edition_sme_support import import_csv_updates
 from sme_gend.ui.personnel_list_filters import grade_matches_filter
 from sme_gend.ui.views.edition_sme_view import (
     _COL_IDX,
@@ -102,24 +101,6 @@ def test_proxy_filters_no_matricule_and_presents() -> None:
     proxy.set_no_mat_mil(False)
     proxy.set_presents_only(True)
     assert proxy.rowCount() == 2
-
-
-def test_import_csv_updates_by_id(tmp_path: Path) -> None:
-    before = _row("10", mat_mil="M10")
-    rows_by_id = {"10": before}
-    svc = _FakePersonnel()
-    csv_path = tmp_path / "updates.csv"
-    csv_path.write_text(
-        "N°;Nom et prénom;Structure\n10;DUPONT Jean;U002\n",
-        encoding="utf-8-sig",
-    )
-    result = import_csv_updates(svc, rows_by_id, csv_path, match_field="id")
-    assert result.updated == 1
-    assert len(svc.updates) == 1
-    _, after = svc.updates[0]
-    assert after.noms == "DUPONT Jean"
-    assert after.structure == "U002"
-    assert rows_by_id["10"].structure == "U002"
 
 
 def test_edition_count_label() -> None:

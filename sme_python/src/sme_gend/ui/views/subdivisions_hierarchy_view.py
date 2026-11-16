@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.ui.reference_task import run_reference_task
 
 from sme_gend.services.search_text import normalize_search_text
@@ -68,6 +69,7 @@ class _NodeDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
     def accept(self) -> None:

@@ -76,6 +76,10 @@ class ReferentielService:
         from sme_gend.repositories.mysql_organigram_repository import MySQLOrganigramRepository
         return MySQLOrganigramRepository(self._settings).grade_usage_counts()
 
+    def grade_month_counts(self) -> dict[str, int]:
+        from sme_gend.repositories.mysql_organigram_repository import MySQLOrganigramRepository
+        return MySQLOrganigramRepository(self._settings).grade_month_counts()
+
     def fonctions_distinctes(self) -> list[str]:
         return self._fonctions.fetch_distinct()
 
@@ -121,6 +125,22 @@ class ReferentielService:
         if tuple(impact) != tuple(self.fonction_rename_impact(row)):
             raise ReferenceConflictError("Le périmètre du renommage a changé. Rechargez et vérifiez à nouveau son impact.")
         self.fonction_update(row.id,row.libelle,new_libelle,expected=row)
+
+    def fonction_merge_impact(self, sources):
+        """(situations des mois ouverts, affectations, situations des mois clôturés non modifiées)."""
+        return self._fonctions.merge_impact(sources)
+
+    @requires_any_permission('referentiels.fonctions')
+    def fonction_merge(self, sources, target, impact) -> dict:
+        """Fusionne des doublons dans ``target`` (mois clôturés intacts, option C)."""
+        from sme_gend.services.fonction_priority_service import replace_fonction_in_priority
+        from sme_gend.services.shared_reference_write import shared_reference_write
+        with shared_reference_write(self._settings):
+            report = self._fonctions.merge(sources, target, expected_impact=impact)
+            for src in sources:
+                if int(src.id) != int(target.id):
+                    replace_fonction_in_priority(self._settings, int(src.id), int(target.id))
+        return report
 
     def fonction_count_usage(self, libelle: str, fonction_id: int | None = None) -> int:
         return self._fonctions.count_usage(libelle, fonction_id)

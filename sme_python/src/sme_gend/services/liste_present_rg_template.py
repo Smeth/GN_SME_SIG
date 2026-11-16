@@ -130,6 +130,13 @@ def is_brigade_recherche(label: str) -> bool:
     return "BRIGADE DE RECHERCHE" in u or "BRIGADE DE RECHERCHES" in u
 
 
+def is_company_member(label: str) -> bool:
+    """Unité rattachable à une compagnie : brigade (territoriale ou de recherche) ou
+    peloton de surveillance et d'intervention (PSIG)."""
+    u = normalize(label)
+    return u.startswith(("BRIGADE", "PELOTON", "PSIG"))
+
+
 def is_compagnie_territoriale(label: str) -> bool:
     u = normalize(label)
     return u.startswith("COMPAGNIE") and "TERRITORIALE" in u

@@ -12,7 +12,7 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
 from sme_gend.models.gain_perte import GainPerteRow
-from sme_gend.services.grade_label_format import format_grade_display
+from sme_gend.services.grade_label_format import export_grade_rows, format_grade_display
 
 
 @tracked_export
@@ -25,6 +25,7 @@ def export_gain_perte_workbook(
     grades=None,
     settings=None,
 ) -> None:
+    grades = export_grade_rows(grades, settings)
     wb = Workbook()
     ws = wb.active
     ws.title = "Gains_Pertes"

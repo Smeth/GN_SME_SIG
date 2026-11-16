@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.ui.filter_change import row_filter_change
 from sme_gend.ui.personnel_advanced_filter import advanced_rules_match
 from sme_gend.ui.personnel_advanced_filter_panel import PersonnelAdvancedFilterPanel
@@ -70,7 +72,6 @@ from sme_gend.models.liste_generale import ListeGeneraleRow
 from sme_gend.services.edition_sme_support import (
     CareerAlertsScanWorker,
     OPTIONAL_COLUMN_DEFS,
-    import_csv_updates,
 )
 from sme_gend.ui.no_wheel_widgets import NoWheelComboBox
 
@@ -104,6 +105,8 @@ _CORE_COL_COUNT = len(_CORE_COLS)
 
 _EDITABLE: set[int] = {i for i, c in enumerate(_COLS) if c[2] != "readonly"}
 _COL_IDX: dict[str, int] = {c[0]: i for i, c in enumerate(_COLS)}
+# Champs modifiables en action groupée sans colonne dans la grille.
+_BULK_ONLY_FIELDS = frozenset({"sexe"})
 _COL_STRUCTURE   = _COL_IDX["structure"]
 _COL_SUBDIVISION = _COL_IDX["subdivision_arme"]
 
@@ -134,6 +137,10 @@ class _EditionUndoEntry:
     extra_new: dict[str, Any] = field(default_factory=dict)
     # Historique daté à restaurer par Ctrl+Z (fiches, passations, affectations, ligne).
     history_undo: Any = None
+    # Action groupée : un seul Ctrl+Z annule toutes les lignes du même groupe.
+    group: int | None = None
+    # Ligne complète d'avant l'action (actions groupées faites hors du tableau).
+    restore_row: Any = None
 
     @property
     def field_label(self) -> str:
@@ -475,6 +482,7 @@ class _EditionModel(QAbstractTableModel):
             extra_new=extra_new,
         )
         entry.active = undoable
+        entry.group = getattr(self, '_undo_group', None)
         if undoable:
             self._undo_stack.append(entry)
         if len(self._undo_stack) > _MAX_UNDO:
@@ -749,7 +757,13 @@ class _EditionModel(QAbstractTableModel):
         personnel=None,
         grade_rows=None,
         subdivision_flat=None,
+        keep_history: bool = False,
     ) -> None:
+        # Rechargement du MÊME mois (après une action groupée, Actualiser) : on garde
+        # Ctrl+Z et le journal de session ; un autre mois repart de zéro.
+        def month(cfg):
+            return (getattr(cfg, 'mysql_view_mois', None) or '').strip() if cfg is not None else ''
+        keep = keep_history and self._settings is not None and month(self._settings) == month(settings)
         self.beginResetModel()
         self._rows      = rows
         self._repo      = repo
@@ -761,11 +775,12 @@ class _EditionModel(QAbstractTableModel):
         self.padmins    = padmins
         self._grade_rows = list(grade_rows or [])
         self._subdivision_flat = list(subdivision_flat or [])
-        self._undo_stack.clear()
-        self._session_log.clear()
-        self._cell_change_hint.clear()
-        self._undo_seq = 0
-        self._modified_ids.clear()
+        if not keep:
+            self._undo_stack.clear()
+            self._session_log.clear()
+            self._cell_change_hint.clear()
+            self._undo_seq = 0
+            self._modified_ids.clear()
         self._checked_ids.clear()
         self._recompute_status_sets()
         self.endResetModel()
@@ -1092,68 +1107,119 @@ class _EditionModel(QAbstractTableModel):
         self._last_grade_history_notice = None
         self._last_position_notice = None
 
-    def undo_last(self) -> str | None:
-        if self._read_only:
-            return "Modification impossible — période fermée."
-        if not self._undo_stack:
-            return None
-        entry = self._undo_stack.pop()
-        entry.active = False
+    @contextmanager
+    def undo_group(self):
+        """Regroupe les annulations : un seul Ctrl+Z annule toute l'action groupée."""
+        self._undo_group_seq = getattr(self, '_undo_group_seq', 0) + 1
+        previous, self._undo_group = getattr(self, '_undo_group', None), self._undo_group_seq
+        try:
+            yield
+        finally:
+            self._undo_group = previous
+
+    def _open_undo_group(self):
+        """Ouvre un groupe d'annulation (boucle d'une action groupée) ; à refermer."""
+        self._undo_group_seq = getattr(self, '_undo_group_seq', 0) + 1
+        previous = getattr(self, '_undo_group', None)
+        self._undo_group = self._undo_group_seq
+        return previous
+
+    def _close_undo_group(self, previous) -> None:
+        self._undo_group = previous
+
+    def record_external_undo(self, before_rows, sink, *, field: str, new_val: str | None) -> int:
+        """Annulation d'une action groupée faite hors du tableau (service en arrière-plan).
+
+        ``sink`` = {id ligne: copie avant/après de l'historique} ; Ctrl+Z restaure
+        l'historique ET la ligne complète d'avant l'action, pour tous les agents.
+        """
+        recorded = 0
+        with self.undo_group():
+            for row in before_rows:
+                undo = (sink or {}).get(str(row.id))
+                if undo is None:
+                    continue
+                entry = self._record_change(row, field, getattr(row, field, None), new_val, undoable=True)
+                entry.history_undo = undo
+                entry.restore_row = row
+                recorded += 1
+        return recorded
+
+    def _undo_entry(self, entry: _EditionUndoEntry) -> int | None:
+        """Annule une entrée ; retourne l'index de la ligne, None si elle n'est plus affichée."""
         src_row = next((i for i, r in enumerate(self._rows) if r.id == entry.row_id), None)
         if src_row is None:
             self._refresh_cell_hint(entry.row_id, entry.field)
             return None
         row = self._rows[src_row]
-        reverted = replace(row, **self._undo_revert_kwargs(entry))
-        try:
-            self._persist_undo(entry, row, reverted)
-        except Exception as exc:
-            entry.active = True
-            self._undo_stack.append(entry)
-            return f"Erreur undo : {exc}"
+        if entry.restore_row is not None:
+            reverted = replace(entry.restore_row)
+        else:
+            reverted = replace(row, **self._undo_revert_kwargs(entry))
+        self._persist_undo(entry, row, reverted)
         self._rows[src_row] = reverted
-        self._recompute_status_sets()
-        self._after_db_mutation()
-        touched = {entry.field, *entry.extra_old}
-        for f in touched:
+        for f in {entry.field, *entry.extra_old}:
             self._refresh_cell_hint(entry.row_id, f)
-        self._emit_row_fields_changed(src_row, touched)
+        return src_row
+
+    def undo_last(self) -> str | None:
+        if self._read_only:
+            return "Modification impossible — période fermée."
+        if not self._undo_stack:
+            return None
+        group = self._undo_stack[-1].group
+        done: list[_EditionUndoEntry] = []
+        while self._undo_stack and (not done or (group is not None and self._undo_stack[-1].group == group)):
+            entry = self._undo_stack.pop()
+            entry.active = False
+            try:
+                src_row = self._undo_entry(entry)
+            except Exception as exc:
+                entry.active = True
+                self._undo_stack.append(entry)
+                self._after_undo(done)
+                return f"Erreur undo : {exc}" + (f" ({len(done)} ligne(s) déjà annulée(s))" if done else "")
+            done.append(entry)
+            if src_row is not None and not entry.restore_row:
+                self._emit_row_fields_changed(src_row, {entry.field, *entry.extra_old})
+        self._after_undo(done)
+        if len(done) > 1:
+            return f"Annulé : action groupée — {len(done)} ligne(s) ({done[0].field_label})"
+        entry = done[0]
         return (
             f"Annulé : {entry.field_label} — {entry.row_label} "
             f"({entry.format_new()} → {entry.format_old()})"
         )
 
+    def _after_undo(self, done) -> None:
+        if not done:
+            return
+        self._recompute_status_sets()
+        self._after_db_mutation()
+        if any(entry.restore_row is not None for entry in done) and self._rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self._rows) - 1, len(_COLS) - 1), [
+                Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.BackgroundRole,
+                Qt.ItemDataRole.ForegroundRole, Qt.ItemDataRole.ToolTipRole])
+
     def undo_all_session(self) -> tuple[int, list[str]]:
         """Annule toutes les modifications de la session (et les persiste)."""
         if self._read_only:
             return 0, ["Modification impossible — période fermée."]
-        n_undo = len(self._undo_stack)
-        if not n_undo:
+        if not self._undo_stack:
             return 0, []
         ok = 0
         errors: list[str] = []
         while self._undo_stack:
             entry = self._undo_stack.pop()
             entry.active = False
-            src_row = next(
-                (i for i, r in enumerate(self._rows) if r.id == entry.row_id), None
-            )
-            if src_row is None:
-                self._refresh_cell_hint(entry.row_id, entry.field)
-                continue
-            row = self._rows[src_row]
-            reverted = replace(row, **self._undo_revert_kwargs(entry))
             try:
-                self._persist_undo(entry, row, reverted)
+                if self._undo_entry(entry) is None:
+                    continue
             except Exception as exc:
                 entry.active = True
                 self._undo_stack.append(entry)
                 errors.append(f"{entry.row_label} ({entry.field_label}) : {exc}")
                 break
-            self._rows[src_row] = reverted
-            touched = {entry.field, *entry.extra_old}
-            for f in touched:
-                self._refresh_cell_hint(entry.row_id, f)
             ok += 1
         if ok:
             self._recompute_status_sets()
@@ -1183,14 +1249,21 @@ class _EditionModel(QAbstractTableModel):
         if self._read_only:
             return 0, 0, ["Modification impossible — période fermée."]
         col = _COL_IDX.get(field)
-        if col is None:
+        if col is None and field not in _BULK_ONLY_FIELDS:
             return 0, 0, ["Champ inconnu"]
         new_val: str | None = (value or "").strip() or None
+        if field == "sexe":
+            from sme_gend.models.personnel_sexe import normalize_sexe
+
+            new_val = normalize_sexe(new_val)
+            if new_val is None:
+                return 0, 0, ["Sexe attendu : M ou F."]
         updated_n = 0
         unchanged_n = 0
         errors: list[str] = []
         affected: list[int] = []
         fonction_dropped = False
+        group = self._open_undo_group()
         for number, src_row in enumerate(sorted(src_rows), 1):
             report = getattr(self, '_bulk_progress', None)
             if report is not None:
@@ -1218,8 +1291,9 @@ class _EditionModel(QAbstractTableModel):
                 if not self._persist_requested_update(row, updated):
                     errors.append(f"{row.noms or row.id}: fiche complémentaire annulée.")
                     continue
-                self._record_change(row, field, old_val, new_val, extra=bundle,
-                                    undoable=not bool(getattr(self, '_last_grade_history_notice', None)))
+                entry = self._record_change(row, field, old_val, new_val, extra=bundle,
+                                            undoable=self._undoable_after_save())
+                entry.history_undo = getattr(self, '_last_position_undo', None)
                 self._rows[src_row] = updated
                 self._modified_ids.add(row.id)
                 affected.append(src_row)
@@ -1228,6 +1302,7 @@ class _EditionModel(QAbstractTableModel):
                     successful_ids.add(row.id)
             except Exception as exc:
                 errors.append(f"{row.noms or '?'} : {exc}")
+        self._close_undo_group(group)
         if affected:
             self._recompute_status_sets()
             roles = [
@@ -1236,7 +1311,7 @@ class _EditionModel(QAbstractTableModel):
                 Qt.ItemDataRole.ForegroundRole,
                 Qt.ItemDataRole.ToolTipRole,
             ]
-            cols = [col]
+            cols = [col] if col is not None else []
             if fonction_dropped:
                 cols.append(_COL_IDX["fonction"])
             for c in cols:
@@ -1268,6 +1343,7 @@ class _EditionModel(QAbstractTableModel):
         unchanged_n = 0
         errors: list[str] = []
         affected: list[int] = []
+        group = self._open_undo_group()
         for number, src_row in enumerate(sorted(src_rows), 1):
             report = getattr(self, '_bulk_progress', None)
             if report is not None:
@@ -1317,6 +1393,7 @@ class _EditionModel(QAbstractTableModel):
                     successful_ids.add(row.id)
             except Exception as exc:
                 errors.append(f"{row.noms or '?'} : {exc}")
+        self._close_undo_group(group)
         if affected:
             self._recompute_status_sets()
             tl = self.index(min(affected), col)
@@ -1417,6 +1494,7 @@ class _EditionModel(QAbstractTableModel):
         affected_rows: list[int] = []
         affected_cols: set[int] = set()
 
+        group = self._open_undo_group()
         for src_row in sorted(by_row.keys()):
             if not (0 <= src_row < len(self._rows)):
                 continue
@@ -1437,15 +1515,20 @@ class _EditionModel(QAbstractTableModel):
                 if not self._persist_requested_update(row, updated):
                     errors.append(f"{row.noms or row.id}: fiche complémentaire annulée.")
                     continue
-                for field in changes:
-                    self._record_change(row, field, getattr(row, field, None), changes[field],
-                                        undoable=not bool(getattr(self, '_last_grade_history_notice', None)))
+                # Une seule entrée par agent (tous ses champs) : Ctrl+Z restaure la
+                # ligne et l'historique d'un bloc ; toutes les lignes forment un groupe.
+                fields = list(changes)
+                extra = {f: (getattr(row, f, None), changes[f]) for f in fields[1:]}
+                entry = self._record_change(row, fields[0], getattr(row, fields[0], None), changes[fields[0]],
+                                            extra=extra or None, undoable=self._undoable_after_save())
+                entry.history_undo = getattr(self, '_last_position_undo', None)
                 self._rows[src_row] = updated
                 self._modified_ids.add(row.id)
                 affected_rows.append(src_row)
                 ok += 1
             except Exception as exc:
                 errors.append(f"{row.noms or '?'} : {exc}")
+        self._close_undo_group(group)
 
         if affected_rows:
             self._recompute_status_sets()
@@ -2533,7 +2616,7 @@ class EditionSmeView(QWidget):
         self._btn_bulk_menu = QToolButton()
         self._btn_bulk_menu.setText("Actions groupées ▾")
         self._btn_bulk_menu.setToolTip(
-            "Modifier structure, subdivision, grade, mission/stage ou ajouter un congé "
+            "Modifier structure, subdivision, grade, sexe, mission/stage ou ajouter un congé "
             "(lignes cochées ☑)"
         )
         self._btn_bulk_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -2547,6 +2630,9 @@ class EditionSmeView(QWidget):
         act_bulk_grade = bulk_menu.addAction("Changer grade…")
         act_bulk_grade.setToolTip(self._btn_bulk_grade.toolTip())
         act_bulk_grade.triggered.connect(self._action_bulk_grade)
+        act_bulk_sexe = bulk_menu.addAction("Changer le sexe…")
+        act_bulk_sexe.setToolTip("Renseigner ou corriger le sexe (M / F) des lignes cochées.")
+        act_bulk_sexe.triggered.connect(self._action_bulk_sexe)
         act_bulk_sat = bulk_menu.addAction("Mission / stage / malade…")
         act_bulk_sat.setToolTip(self._btn_bulk_sat.toolTip())
         act_bulk_sat.triggered.connect(self._action_bulk_mission_stage)
@@ -2557,7 +2643,8 @@ class EditionSmeView(QWidget):
         act_bulk_diploma = bulk_menu.addAction("Ajouter un diplôme…")
         act_bulk_diploma.triggered.connect(self._action_bulk_diploma)
         self._btn_bulk_menu.setMenu(bulk_menu)
-        self._bulk_menu_actions = (act_bulk_struct, act_bulk_sub, act_bulk_grade, act_bulk_sat, act_bulk_diploma)
+        self._bulk_menu_actions = (act_bulk_struct, act_bulk_sub, act_bulk_grade, act_bulk_sexe, act_bulk_sat,
+                                   act_bulk_diploma)
 
         _sep2 = QFrame(); _sep2.setFrameShape(QFrame.Shape.VLine); _sep2.setFrameShadow(QFrame.Shadow.Sunken)
 
@@ -2570,20 +2657,21 @@ class EditionSmeView(QWidget):
         sel_menu.addAction("Décocher tout", self._btn_uncheck_all.click)
         sel_menu.addSeparator()
         sel_menu.addAction("Sél. lignes visibles", self._btn_select_all.click)
+        sel_menu.addSeparator()
+        act_history_gaps = sel_menu.addAction("Contrôler les écarts avec l'historique…")
+        act_history_gaps.setToolTip("Lignes du mois ouvert qui diffèrent de l'historique daté "
+                                    "(position, grade, affectation, diplôme).")
+        act_history_gaps.triggered.connect(self._action_history_gaps)
         self._btn_sel_menu.setMenu(sel_menu)
 
         self._btn_export_menu = QToolButton()
         self._btn_export_menu.setText("Exporter ▾")
-        self._btn_export_menu.setToolTip("Exports CSV / Excel et import CSV de mise à jour")
+        self._btn_export_menu.setToolTip("Exports CSV / Excel")
         self._btn_export_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         export_menu = QMenu(self)
         export_menu.addAction("Exporter CSV…", self._action_export_csv)
         export_menu.addAction("Excel (liste)…", self._export_excel_filtered)
         export_menu.addAction("Excel par position…", self._export_excel_by_padmin)
-        export_menu.addSeparator()
-        self._act_import_csv = export_menu.addAction(
-            "Importer CSV…", self._import_csv_updates
-        )
         self._btn_export_menu.setMenu(export_menu)
 
         action_bar = QHBoxLayout()
@@ -2676,8 +2764,6 @@ class EditionSmeView(QWidget):
         )
         self._btn_find_replace.setEnabled(not self._editing_locked)
         self._btn_new.setEnabled(not self._editing_locked)
-        if getattr(self, "_act_import_csv", None) is not None:
-            self._act_import_csv.setEnabled(not self._editing_locked)
         self._update_action_buttons()
 
     def _qsettings(self) -> QSettings:
@@ -2874,7 +2960,7 @@ class EditionSmeView(QWidget):
         offer_effectif_movement(self, self._settings, [saved], category='GAIN')
 
     def _edit_current(self) -> None:
-        src_rows = self._get_selected_src_rows()
+        src_rows = self._rows_for_row_action()
         if len(src_rows) != 1:
             QMessageBox.information(
                 self,
@@ -3013,46 +3099,6 @@ class EditionSmeView(QWidget):
             "Export Excel",
             f"Fichier enregistré :\n{path}\n\n{len(counts)} feuille(s) :\n{details}",
         )
-
-    def _import_csv_updates(self) -> None:
-        from sme_gend.services.auth_guard import require_permission
-
-        if not require_permission(self, "system.import"):
-            return
-        if not self._require_editable():
-            return
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Importer des mises à jour CSV",
-            "",
-            "Fichier CSV (*.csv)",
-        )
-        if not path:
-            return
-        choices = ["N° (id carrière)", "Matricule militaire"]
-        choice, ok = QInputDialog.getItem(
-            self,
-            "Correspondance CSV",
-            "Colonne de correspondance avec les fiches existantes :",
-            choices,
-            0,
-            False,
-        )
-        if not ok:
-            return
-        match_field = "id" if choice.startswith("N°") else "matricule_militaire"
-        service, _ = self._ensure_personnel_services()
-        rows_by_id = {r.id: r for r in self._model._rows}
-        result = import_csv_updates(service, rows_by_id, Path(path), match_field=match_field)
-        msg_parts = [
-            f"{result.updated} fiche(s) mise(s) à jour",
-            f"{result.skipped} ligne(s) ignorée(s)",
-        ]
-        if result.errors:
-            msg_parts.append("\n".join(result.errors[:15]))
-        QMessageBox.information(self, "Import CSV", "\n".join(msg_parts))
-        if result.updated:
-            self.load_data(preserve_ui=True)
 
     # ── Alertes parcours ──────────────────────────────────────────────────────
 
@@ -3474,6 +3520,7 @@ class EditionSmeView(QWidget):
             settings=settings, personnel=personnel,
             grade_rows=grade_rows,
             subdivision_flat=list(referentiel.subdivisions_flat()),
+            keep_history=preserve_ui,
         )
         self._model.clear_find_highlights()
         self._month_reload_pending = False
@@ -3785,6 +3832,29 @@ class EditionSmeView(QWidget):
             src_rows.add(self._proxy.mapToSource(idx).row())
         return sorted(src_rows)
 
+    def _rows_for_row_action(self) -> list[int]:
+        """Ligne cliquée (menu contextuel), sinon la sélection bleue."""
+        context = getattr(self, "_context_row", None)
+        return [context] if context is not None else self._get_selected_src_rows()
+
+    def _run_on_row(self, src_row: int, action) -> None:
+        """Lance une action de ligne sur la ligne cliquée, sans toucher à la sélection."""
+        self._context_row = src_row
+        try:
+            action()
+        finally:
+            self._context_row = None
+
+    def _undo_menu_label(self) -> str:
+        entry = self._model.peek_undo()
+        if entry is None:
+            return "Annuler dernière modification"
+        if entry.group is not None:
+            size = sum(1 for e in self._model._undo_stack if e.group == entry.group)
+            if size > 1:
+                return f"Annuler : {entry.field_label} — {size} lignes"
+        return f"Annuler : {entry.field_label} — {entry.row_label}"
+
     def _get_checked_src_rows(self) -> list[int]:
         checked = self._model._checked_ids
         return [i for i, r in enumerate(self._model._rows) if r.id in checked]
@@ -3809,23 +3879,30 @@ class EditionSmeView(QWidget):
         self._btn_bulk_struct.setEnabled(not locked and n_act >= 2)
         self._btn_bulk_sub.setEnabled(not locked and n_act >= 2)
         self._btn_bulk_grade.setEnabled(not locked and n_act >= 2)
-        self._btn_bulk_sat.setEnabled(not locked and n_act >= 1)
-        self._btn_bulk_menu.setEnabled(not locked and n_act >= 1)
-        self._act_bulk_detachment.setEnabled(not locked and n_act >= 1)
-        self._act_bulk_conge.setEnabled(not locked and n_act >= 1)
-        for act, min_n in zip(
-            self._bulk_menu_actions,
-            (2, 2, 2, 1, 1),
-            strict=True,
-        ):
-            act.setEnabled(not locked and n_act >= min_n)
+        # Actions groupées : au moins 2 personnes (une seule personne se traite par
+        # sa fiche ou son dossier).
+        group_ok = not locked and n_act >= 2
+        self._btn_bulk_sat.setEnabled(group_ok)
+        self._btn_bulk_menu.setEnabled(group_ok)
+        self._act_bulk_detachment.setEnabled(group_ok)
+        self._act_bulk_conge.setEnabled(group_ok)
+        for act in self._bulk_menu_actions:
+            act.setEnabled(group_ok)
+        self._btn_bulk_menu.setToolTip(
+            "Modifier structure, subdivision, grade, sexe, mission/stage ou ajouter un congé "
+            "(lignes cochées ☑)" if group_ok else
+            ("Saisie verrouillée pour ce mois." if locked else
+             "Cochez ou sélectionnez au moins 2 personnes pour une action groupée.")
+        )
         suffix = f"({n_act} cochés)" if using_checked else (f"({n_act})" if n_act >= 2 else "…")
-        bulk_label = f"Actions groupées {suffix}" if n_act >= 1 else "Actions groupées ▾"
+        bulk_label = f"Actions groupées {suffix}" if n_act >= 2 else "Actions groupées ▾"
         self._btn_bulk_menu.setText(bulk_label)
-        act_bulk_struct, act_bulk_sub, act_bulk_grade, _act_bulk_sat, act_bulk_diploma = self._bulk_menu_actions
+        (act_bulk_struct, act_bulk_sub, act_bulk_grade, act_bulk_sexe, _act_bulk_sat,
+         act_bulk_diploma) = self._bulk_menu_actions
         act_bulk_struct.setText(f"Changer structure {suffix}")
         act_bulk_sub.setText(f"Changer subdivision {suffix}")
         act_bulk_grade.setText(f"Changer grade {suffix}")
+        act_bulk_sexe.setText(f"Changer le sexe {suffix}")
         self._act_bulk_conge.setText(f"Ajouter un congé {suffix}")
         act_bulk_diploma.setText(f"Ajouter un diplôme {suffix}")
 
@@ -3853,6 +3930,45 @@ class EditionSmeView(QWidget):
         from sme_gend.services.padmin_satellite_apply import prepare_position_change
         return prepare_position_change(self, self._settings, row,
                                        old_padmin=old_padmin, new_padmin=new_padmin)
+
+    def _action_history_gaps(self) -> None:
+        """Option C : montre les écarts mois / historique ; aligne seulement ce qui est choisi."""
+        from sme_gend.services.month_projection import align_on_history, compare_month_with_history
+        from sme_gend.ui.bg_task import run_with_progress
+        from sme_gend.ui.history_gap_dialog import HistoryGapDialog
+
+        month = (getattr(self._settings, "mysql_view_mois", None) or "").strip()
+        if not month or self._settings is None:
+            QMessageBox.information(self, "Écarts", "Choisissez d'abord un mois.")
+            return
+        settings = self._settings
+        try:
+            gaps = run_with_progress(self, "Écarts historique / mois", "Comparaison avec l'historique…",
+                                     lambda: compare_month_with_history(settings, month))
+        except ValueError as exc:
+            QMessageBox.information(self, "Écarts", str(exc))
+            return
+        if gaps is None:
+            return
+        if not gaps:
+            QMessageBox.information(self, "Écarts", f"Aucun écart : les lignes de {month} "
+                                    "correspondent à l'historique daté.")
+            return
+        names = {str(r.id): (r.noms or str(r.id)) for r in self._model._rows}
+        self._apply_editing_lock()
+        dialog = HistoryGapDialog(self, month=month, gaps=gaps, names=names,
+                                  can_edit=not self._editing_locked)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.selected():
+            return
+        if not self._require_editable():
+            return
+        try:
+            done = align_on_history(settings, dialog.selected())
+        except Exception as exc:
+            QMessageBox.critical(self, "Écarts", f"Alignement impossible :\n{exc}")
+            return
+        self.load_data(preserve_ui=True)
+        self._lbl_status.setText(f"{done} ligne(s) alignée(s) sur l'historique.")
 
     def _action_bulk_detachment(self) -> None:
         from sme_gend.ui.detachement_dialog import DetachementDialog
@@ -3884,11 +4000,15 @@ class EditionSmeView(QWidget):
         if not self._require_editable():
             return
         settings, permission = self._settings, self._edit_permission
+        undo_sink: dict = {}
         result = run_with_determinate_progress(self, 'Détachement groupé', len(rows),
-            lambda report: detach_agents(settings, rows, fiche, report, permission=permission))
+            lambda report: detach_agents(settings, rows, fiche, report, permission=permission,
+                                         undo_sink=undo_sink))
         if result is None:
             return
         self._model.uncheck_ids(result.successful_row_ids)
+        # Un seul Ctrl+Z annule le détachement de tous les agents.
+        self._model.record_external_undo(rows, undo_sink, field="position_admin", new_val="Détaché")
         self.load_data(preserve_ui=True)
         message = f'{len(result.successful_row_ids)} agent(s) détaché(s).'
         if result.errors:
@@ -3900,7 +4020,7 @@ class EditionSmeView(QWidget):
             return
         from sme_gend.services.padmin_satellite_apply import bulk_apply_mission_or_stage
 
-        rows = self._rows_for_active_indices()
+        rows = deepcopy(self._rows_for_active_indices())
         if not rows:
             QMessageBox.information(
                 self,
@@ -3909,11 +4029,14 @@ class EditionSmeView(QWidget):
             )
             return
         successful_ids = set()
-        result = bulk_apply_mission_or_stage(self, self._settings, rows, successful_ids=successful_ids)
+        undo_sink: dict = {}
+        result = bulk_apply_mission_or_stage(self, self._settings, rows, successful_ids=successful_ids,
+                                             undo_sink=undo_sink)
         if result is None:
             return
         ok, errs = result
         self._model.uncheck_ids(successful_ids)
+        self._model.record_external_undo(rows, undo_sink, field="position_admin", new_val=None)
         if ok or errs:
             msg = f"{ok} agent(s) mis à jour."
             if errs:
@@ -4015,11 +4138,14 @@ class EditionSmeView(QWidget):
             return
         settings = self._settings
         permission = self._edit_permission
+        undo_sink: dict = {}
         result = run_with_determinate_progress(self, "Ajout groupé de diplôme", len(rows),
-            lambda report: add_bulk_diploma(settings, rows, values, report, permission=permission))
+            lambda report: add_bulk_diploma(settings, rows, values, report, permission=permission,
+                                            undo_sink=undo_sink))
         if result is None:
             return
         self._model.uncheck_ids(result.successful_row_ids)
+        self._model.record_external_undo(rows, undo_sink, field="diplome", new_val=values.get("libelle"))
         self.load_data(preserve_ui=True)
         message = f"{result.added} diplôme(s) ajouté(s), {result.existing} déjà présent(s), {len(result.errors)} échec(s)."
         if result.duplicate_agents:
@@ -4082,15 +4208,17 @@ class EditionSmeView(QWidget):
         settings = self._settings
         if not settings:
             return
+        undo_sink: dict = {}
         result = run_with_determinate_progress(
             self,
             "Ajout groupé de congé",
             len(rows),
-            lambda report: add_bulk_conge(settings, rows, values, report),
+            lambda report: add_bulk_conge(settings, rows, values, report, undo_sink=undo_sink),
         )
         if result is None:
             return
         self._model.uncheck_ids(result.successful_row_ids)
+        self._model.record_external_undo(rows, undo_sink, field="position_admin", new_val="CongéAdmin")
         self.load_data(preserve_ui=True)
         message = f"{result.added} congé(s) ajouté(s), {len(result.errors)} échec(s)."
         if result.duplicate_agents:
@@ -4167,7 +4295,7 @@ class EditionSmeView(QWidget):
         dlg.setWindowTitle("Corriger la date de passation")
         layout = QVBoxLayout(dlg)
         layout.addWidget(QLabel(f"Grade : {row.grade} — {row.noms or row.id}"))
-        layout.addWidget(QLabel("Nouvelle date réelle de passation :"))
+        layout.addWidget(QLabel("Nouvelle date réelle de passation * :"))
         date_edit = FrenchDateEdit(optional=False)
         date_edit.set_from_text(old_date.strftime("%d/%m/%Y"))
         layout.addWidget(date_edit)
@@ -4244,60 +4372,60 @@ class EditionSmeView(QWidget):
 
         if idx.isValid():
             src_idx  = self._proxy.mapToSource(idx)
+            src_row  = src_idx.row()
             col      = src_idx.column()
             field    = _COLS[col][0]
+            row      = self._model._rows[src_row]
             cell_val = (self._model.data(src_idx, Qt.ItemDataRole.DisplayRole) or "").strip()
 
             if cell_val:
-                if field == "structure":
-                    act = menu.addAction(f"Filtrer : structure « {cell_val} »")
-                    act.triggered.connect(
-                        lambda _=None, v=cell_val: self._set_filter_combo(self._cmb_structure, v)
-                    )
-                elif field == "grade":
-                    act = menu.addAction(f"Filtrer : grade « {cell_val} »")
-                    act.triggered.connect(
-                        lambda _=None, v=cell_val: self._set_filter_combo(self._cmb_grade, v)
-                    )
-                elif field == "position_admin":
-                    act = menu.addAction(f"Filtrer : position « {cell_val} »")
-                    act.triggered.connect(
-                        lambda _=None, v=cell_val: self._set_filter_combo(self._cmb_padmin, v)
-                    )
+                filters = {"structure": ("structure", self._cmb_structure),
+                           "subdivision_arme": ("subdivision", self._cmb_subarme),
+                           "grade": ("grade", self._cmb_grade),
+                           "position_admin": ("position", self._cmb_padmin)}
+                if field in filters:
+                    label, combo = filters[field]
+                    act = menu.addAction(f"Filtrer : {label} « {cell_val} »")
+                    act.triggered.connect(lambda _=None, c=combo, v=cell_val: self._set_filter_combo(c, v))
                 else:
                     act = menu.addAction(f"Rechercher « {cell_val} »")
                     act.triggered.connect(lambda _=None, v=cell_val: self._search.setText(v))
                 menu.addSeparator()
 
-            act_dossier = menu.addAction("Dossier complet…\tEntrée")
-            act_dossier.setEnabled(len(self._get_selected_src_rows()) == 1)
-            act_dossier.triggered.connect(self._open_full_dossier)
+            # Actions sur la ligne cliquée, même si plusieurs lignes sont sélectionnées.
+            title = menu.addAction(row.noms or row.id or "Ligne")
+            title.setEnabled(False)
+            act_dossier = menu.addAction("    Dossier complet…\tEntrée")
+            act_dossier.triggered.connect(lambda _=None, r=src_row: self._run_on_row(r, self._open_full_dossier))
+            act_edit = menu.addAction("    Modifier…\tF2")
+            act_edit.setEnabled(not self._editing_locked)
+            act_edit.triggered.connect(lambda _=None, r=src_row: self._run_on_row(r, self._edit_current))
+            act_resume = menu.addAction("    Résumé rapide")
+            act_resume.triggered.connect(lambda _=None, r=src_row: self._run_on_row(r, self._action_fiche_summary))
             if field == "date_grade":
-                act_correct_grade_date = menu.addAction("Corriger la date de passation…")
+                act_correct_grade_date = menu.addAction("    Corriger la date de passation…")
                 act_correct_grade_date.setEnabled(not self._editing_locked)
-                src_row = src_idx.row()
                 act_correct_grade_date.triggered.connect(
                     lambda _=None, r=src_row: self._correct_grade_date(self._model._rows[r])
                 )
-            act_edit = menu.addAction("Modifier…\tF2")
-            act_edit.setEnabled(
-                len(self._get_selected_src_rows()) == 1 and not self._editing_locked
-            )
-            act_edit.triggered.connect(self._edit_current)
-            act_resume = menu.addAction("Résumé rapide")
-            act_resume.setEnabled(len(self._get_selected_src_rows()) == 1)
-            act_resume.triggered.connect(self._action_fiche_summary)
+
+            # Plusieurs lignes cochées ou sélectionnées : actions groupées.
+            active = self._get_active_src_rows()
+            if len(active) > 1:
+                menu.addSeparator()
+                kind = "cochées" if self._model._checked_ids else "sélectionnées"
+                head = menu.addAction(f"{len(active)} lignes {kind}")
+                head.setEnabled(False)
+                bulk = self._btn_bulk_menu.menu()
+                if bulk is not None:
+                    bulk.setTitle("    Actions groupées")
+                    menu.addMenu(bulk).setEnabled(not self._editing_locked)
+                act_del = menu.addAction(f"    Supprimer ({len(active)})…")
+                act_del.setEnabled(self._btn_delete.isEnabled())
+                act_del.triggered.connect(self._action_delete)
             menu.addSeparator()
 
-        act_reset = menu.addAction("Réinitialiser tous les filtres")
-        act_reset.triggered.connect(self._reset_filters)
-
-        if not self._editing_locked:
-            menu.addSeparator()
-            menu.addAction("Nouveau personnel…\tCtrl+N", self._create_new)
-            menu.addAction("Importer CSV…", self._import_csv_updates)
-
-        act_undo = menu.addAction("Annuler dernière modification\tCtrl+Z")
+        act_undo = menu.addAction(self._undo_menu_label() + "\tCtrl+Z")
         act_undo.setEnabled(self._model.active_undo_count() > 0)
         act_undo.triggered.connect(self._action_undo)
         act_undo_all = menu.addAction("Annuler toute la session")
@@ -4306,6 +4434,9 @@ class EditionSmeView(QWidget):
         act_hist = menu.addAction("Journal de la session…")
         act_hist.setEnabled(bool(self._model.session_log_entries()))
         act_hist.triggered.connect(self._show_session_log)
+        menu.addSeparator()
+        act_reset = menu.addAction("Réinitialiser tous les filtres")
+        act_reset.triggered.connect(self._reset_filters)
 
         menu.exec(self._table.viewport().mapToGlobal(pos))
 
@@ -4391,8 +4522,12 @@ class EditionSmeView(QWidget):
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f, delimiter=";")
             w.writerow(headers)
+            from sme_gend.services.grade_label_format import export_grade_rows, format_grade_display
+
+            grade_rows = export_grade_rows(self._model._grade_rows, self._settings)
             for row in rows_to_export:
-                w.writerow([_format_cell_value(getattr(row, fld, None)) for fld in fields])
+                w.writerow([format_grade_display(row.grade, grade_rows) if fld == "grade"
+                            else _format_cell_value(getattr(row, fld, None)) for fld in fields])
 
         self._lbl_status.setText(f"Export : {len(rows_to_export)} ligne(s) → {Path(path).name}")
 
@@ -4405,7 +4540,7 @@ class EditionSmeView(QWidget):
 
         if self._opening_dossier:
             return
-        src_rows = self._get_selected_src_rows()
+        src_rows = self._rows_for_row_action()
         if len(src_rows) != 1:
             QMessageBox.information(
                 self,
@@ -4440,7 +4575,7 @@ class EditionSmeView(QWidget):
         QTimer.singleShot(0, _run_open)
 
     def _action_fiche_summary(self) -> None:
-        src_rows = self._get_selected_src_rows()
+        src_rows = self._rows_for_row_action()
         if len(src_rows) != 1:
             return
         _FicheDialog(self._model._rows[src_rows[0]], self).exec()
@@ -4843,7 +4978,7 @@ class EditionSmeView(QWidget):
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.TextFormat.RichText)
         lay.addWidget(intro)
-        lay.addWidget(QLabel("Date de nomination :"))
+        lay.addWidget(QLabel("Date de nomination * :"))
         date_edit = FrenchDateEdit(optional=False)
         if row.date_grade is not None:
             date_edit.set_from_datetime(row.date_grade)
@@ -4853,6 +4988,7 @@ class EditionSmeView(QWidget):
         reference_edit.setMaxLength(128)
         reference_edit.setPlaceholderText("Référence de l’OG ou du décret")
         lay.addWidget(reference_edit)
+        lay.addWidget(required_fields_note())
         bb = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -4877,6 +5013,64 @@ class EditionSmeView(QWidget):
             return None
         return GradeNomination(dt, reference_edit.text().strip() or None)
 
+    def _action_bulk_sexe(self) -> None:
+        if not self._require_editable():
+            return
+        src_rows = self._get_active_src_rows()
+        if len(src_rows) < 2:
+            return
+        from sme_gend.models.personnel_sexe import SEXE_F, SEXE_M
+
+        rows = [self._model._rows[r] for r in src_rows]
+        counts = {SEXE_M: 0, SEXE_F: 0, None: 0}
+        for row in rows:
+            key = row.sexe if row.sexe in (SEXE_M, SEXE_F) else None
+            counts[key] += 1
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Changer le sexe — {len(src_rows)} personne(s)")
+        dlg.setModal(True)
+        dlg.setMinimumWidth(380)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel(
+            f"Actuellement : {counts[SEXE_M]} masculin, {counts[SEXE_F]} féminin, "
+            f"{counts[None]} non renseigné."
+        ))
+        lay.addWidget(QLabel("Nouveau sexe :"))
+        combo = QComboBox()
+        combo.addItem("Masculin (M)", SEXE_M)
+        combo.addItem("Féminin (F)", SEXE_F)
+        lay.addWidget(combo)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok_btn = bb.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("Valider")
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        lay.addWidget(bb)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_val = str(combo.currentData())
+        label = combo.currentText()
+        to_change = sum(1 for row in rows if row.sexe != new_val)
+        if not to_change:
+            self._lbl_status.setText(f"Sexe déjà « {label} » pour les {len(rows)} personne(s).")
+            return
+        if QMessageBox.question(
+            self,
+            "Confirmer le changement de sexe",
+            f"Passer {to_change} fiche(s) en « {label} » ?\n\n"
+            "Donnée sensible : la modification est tracée dans l'audit des données sensibles.\n"
+            "Enregistrement immédiat en base.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        updated, unchanged, errors = self._run_bulk_edit("bulk_set_field", src_rows, "sexe", new_val)
+        if errors:
+            QMessageBox.warning(self, "Erreurs", "\n".join(errors[:10]))
+        self._lbl_status.setText(self._bulk_result_message(updated, unchanged, errors))
+        self._update_count()
+
     def _action_bulk_grade(self) -> None:
         if not self._require_editable():
             return
@@ -4899,7 +5093,7 @@ class EditionSmeView(QWidget):
         dlg.setModal(True)
         dlg.setMinimumWidth(400)
         lay = QVBoxLayout(dlg)
-        lay.addWidget(QLabel("Nouveau grade :"))
+        lay.addWidget(QLabel("Nouveau grade * :"))
         combo = QComboBox()
         combo.setEditable(True)
         combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -4907,7 +5101,7 @@ class EditionSmeView(QWidget):
         for opt in display_options or options:
             combo.addItem(opt)
         lay.addWidget(combo)
-        lay.addWidget(QLabel("Date de nomination au grade :"))
+        lay.addWidget(QLabel("Date de nomination au grade * :"))
         date_edit = FrenchDateEdit(optional=False)
         lay.addWidget(date_edit)
         lay.addWidget(QLabel("Ref/OG/Decret (facultatif) :"))
@@ -4915,6 +5109,7 @@ class EditionSmeView(QWidget):
         reference_edit.setMaxLength(128)
         reference_edit.setPlaceholderText("Référence de l’OG ou du décret")
         lay.addWidget(reference_edit)
+        lay.addWidget(required_fields_note())
         bb = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )

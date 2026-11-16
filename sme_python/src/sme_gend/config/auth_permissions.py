@@ -179,7 +179,8 @@ def default_permission_catalog() -> tuple[PermissionDef, ...]:
         ("system.backup", "Créer et consulter des sauvegardes", "Administration et outils", "N'autorise pas la restauration."),
         ("system.restore", "Restaurer, vider et réinitialiser les données", "Administration et outils", "Remplace ou supprime des données avec sauvegarde préalable et maintenance. Réservé aux administrateurs."),
         ("system.migrate", "Mettre à niveau le schéma MySQL", "Administration et outils", "Migrations explicites contrôlées, réservées aux administrateurs."),
-        ("system.import", "Importer des mises à jour CSV (Édition SME)", "Administration et outils", ""),
+        ("system.import", "Resynchroniser les données (maintenance)", "Administration et outils",
+         "Réconciliation des carrières et des liens de référentiel depuis Paramètres & données."),
         ("admin.users", "Utilisateurs & droits (accès complet)", "Administration", ""),
         (
             "admin.users.view",
@@ -237,6 +238,17 @@ def default_permission_catalog() -> tuple[PermissionDef, ...]:
 
 def all_permission_ids() -> list[str]:
     return [p.id for p in default_permission_catalog()]
+
+
+# Permissions créées après des rôles déjà enregistrés sans liste « known_permissions » :
+# accordées une fois à ces rôles si elles font partie de leurs droits par défaut.
+PERMISSIONS_ADDED_AFTER_SAVED_ROLES: frozenset[str] = frozenset({
+    "situation.mise_route",
+    "publications.view",
+    "publications.create",
+    "publications.verify",
+    "publications.download",
+})
 
 
 def admin_role_permissions() -> list[str]:
@@ -408,15 +420,26 @@ def reconcile_system_roles(roles: list[Any]) -> bool:
             role.permissions = list(expected)
             changed = True
 
+    catalogue = all_permission_ids()
     for rid in (ROLE_OPERATEUR, ROLE_LECTEUR):
         role = by_id.get(rid)
         if role is None:
             continue
-        # Les rôles existants conservent les choix enregistrés par l'admin.
-        # Les nouveaux rôles reçoivent déjà les droits par défaut à leur création.
-        cleaned = sanitize_role_permissions(rid, list(role.permissions))
+        # Les choix enregistrés par l'admin sont conservés (un retrait reste un retrait) ;
+        # seules les permissions apparues dans le catalogue depuis le dernier
+        # enregistrement du rôle sont accordées, si elles font partie des droits par défaut.
+        known = getattr(role, "known_permissions", None)
+        known_set = (set(known) if known is not None
+                     else set(catalogue) - PERMISSIONS_ADDED_AFTER_SAVED_ROLES)
+        perms = list(role.permissions)
+        perms += [p for p in canonical_permissions_for_role(rid) or []
+                  if p not in known_set and p not in perms]
+        cleaned = sanitize_role_permissions(rid, perms)
         if list(role.permissions) != cleaned:
             role.permissions = cleaned
+            changed = True
+        if hasattr(role, "known_permissions") and role.known_permissions != catalogue:
+            role.known_permissions = list(catalogue)
             changed = True
 
     for role in roles:

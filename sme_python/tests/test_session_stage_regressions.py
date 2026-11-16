@@ -31,8 +31,9 @@ def test_dossier_operator_can_add_but_cannot_edit_existing_history(monkeypatch):
     monkeypatch.setattr(policy,'session_may_edit_career_fields',lambda:True)
     names=['stage_add','stage_edit','stage_del','mission_add','mission_edit','mission_del',
            'desertion_add','desertion_edit','desertion_del','conge','conge_add','conge_edit','conge_del',
-           'passation','dip_add','dip_edit','dip_del','pas_add','pas_edit','pas_del','aff_add','aff_edit','aff_del']
-    view=SimpleNamespace(_allow_edit=True,_lbl_history_admin_hint=Mock(),**{'_btn_'+n:Mock() for n in names})
+           'passation','dip_add','dip_edit','dip_del','pas_add','pas_edit','pas_del','aff_add','aff_edit','aff_del',
+           'position_edit']  # bouton « Modifier le détachement… » de la fiche
+    view=SimpleNamespace(_allow_edit=True,_lbl_history_admin_hint=Mock(),_readonly_snapshot=None,**{'_btn_'+n:Mock() for n in names})
     PersonnelDossierDialog._sync_history_edit_controls(view)
     view._btn_dip_add.setEnabled.assert_called_with(True)
     view._btn_dip_edit.setEnabled.assert_called_with(False)

@@ -177,7 +177,7 @@ class StructureHubView(QWidget):
         self._fonct_list = self._detail_list()
         self._fonct_list.setMinimumHeight(120)
 
-        self._btn_subdiv = QPushButton("Subdivisions d'arme…")
+        self._btn_subdiv = QPushButton("Subdivisions…")
         self._btn_subdiv.clicked.connect(self._open_subdivisions)
         self._btn_fonct = QPushButton("Module Fonctions…")
         self._btn_fonct.setToolTip(
@@ -185,7 +185,7 @@ class StructureHubView(QWidget):
         )
         self._btn_fonct.clicked.connect(self._open_fonctions)
 
-        subdiv_box = QGroupBox("Subdivisions d'arme")
+        subdiv_box = QGroupBox("Subdivisions")
         subdiv_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         subdiv_lay = QVBoxLayout(subdiv_box)
         subdiv_lay.addWidget(self._subdiv_list, stretch=1)
@@ -590,7 +590,7 @@ class StructureHubView(QWidget):
             self._fill_detail_list(
                 self._subdiv_list,
                 [],
-                "Aucune subdivision — utilisez « Subdivisions d'arme… » ou le référentiel RSA.",
+                "Aucune subdivision — utilisez « Subdivisions… » pour en ajouter.",
             )
         if not self._view_data.is_ready():
             self._fill_detail_list(self._fonct_list, [], "Lecture des rattachements impossible. Actualisez après vérification de la connexion.")

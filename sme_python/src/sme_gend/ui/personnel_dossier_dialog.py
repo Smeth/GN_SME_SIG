@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QMenu,
     QScrollArea,
     QSizePolicy,
     QStyle,
@@ -169,25 +170,34 @@ class PersonnelDossierDialog(QDialog):
         self._btn_edit = QPushButton("Modifier la fiche…")
         self._btn_edit.setObjectName("PersonnelDossierPrimaryBtn")
         self._btn_edit.clicked.connect(self._on_edit)
-        self._btn_edit.setVisible(self._allow_edit)
+        if not self._allow_edit:  # pas de setVisible(True) avant d'être placé dans la fiche
+            self._btn_edit.setVisible(False)
         self._btn_edit.setEnabled(self._allow_edit)
         self._btn_pdf = QPushButton("Exporter dossier PDF…")
         self._btn_actualiser = QPushButton("Actualiser")
         self._btn_actualiser.setToolTip("Relire la fiche et le dossier enregistrés dans la base")
         self._btn_actualiser.clicked.connect(self._actualiser)
-        self._btn_actualiser.setVisible(historical_context is None and readonly_snapshot is None)
+        if not (historical_context is None and readonly_snapshot is None):
+            self._btn_actualiser.setVisible(False)
         self._btn_pdf.clicked.connect(self._on_export_parcours_pdf)
-        self._btn_conge = QPushButton("Ajouter un congé…")
-        self._btn_conge.clicked.connect(self._on_add_conge)
+        # Actions ponctuelles regroupées : le bandeau garde les 3 actions principales.
+        self._btn_actions = QPushButton("Actions")
+        self._btn_actions.setToolTip("Congé, passation de grade, correction d'un retour")
+        actions_menu = QMenu(self._btn_actions)
+        self._btn_conge = actions_menu.addAction("Ajouter un congé…")
+        self._btn_conge.triggered.connect(self._on_add_conge)
         self._btn_conge.setVisible(self._allow_edit)
         self._btn_conge.setEnabled(self._allow_edit)
-        self._btn_passation = QPushButton("Passation de grade…")
-        self._btn_passation.clicked.connect(self._on_add_passation)
+        self._btn_passation = actions_menu.addAction("Passation de grade…")
+        self._btn_passation.triggered.connect(self._on_add_passation)
         self._btn_passation.setVisible(self._allow_edit)
         self._btn_passation.setEnabled(self._allow_edit)
-        self._btn_correct_return = QPushButton('Corriger un retour…')
-        self._btn_correct_return.clicked.connect(self._on_correct_return)
+        self._btn_correct_return = actions_menu.addAction('Corriger un retour…')
+        self._btn_correct_return.triggered.connect(self._on_correct_return)
         self._btn_correct_return.setVisible(False)
+        actions_menu.aboutToShow.connect(lambda: actions_menu.setToolTipsVisible(True))
+        self._btn_actions.setMenu(actions_menu)
+
         self._alerts_label = QLabel()
         self._alerts_label.setObjectName("CareerAlertsBanner")
         self._alerts_label.setStyleSheet(
@@ -200,9 +210,7 @@ class PersonnelDossierDialog(QDialog):
         btn_row.addWidget(self._btn_edit)
         btn_row.addWidget(self._btn_pdf)
         btn_row.addWidget(self._btn_actualiser)
-        btn_row.addWidget(self._btn_conge)
-        btn_row.addWidget(self._btn_passation)
-        btn_row.addWidget(self._btn_correct_return)
+        btn_row.addWidget(self._btn_actions)
         btn_row.addStretch()
         hl.addLayout(btn_row)
         hl.addWidget(self._alerts_label)
@@ -252,12 +260,14 @@ class PersonnelDossierDialog(QDialog):
         self._media_hint.setWordWrap(True)
         self._media_hint.setObjectName("PersonnelDossierHint")
         self._media_hint.setTextFormat(Qt.TextFormat.RichText)
+        self._media_hint.hide()  # chemins techniques : en bulle d'aide sur la photo et l'insigne
 
         mv.addWidget(ph_title)
         mv.addWidget(self._photo, alignment=Qt.AlignmentFlag.AlignHCenter)
         self._btn_photo = QPushButton("Choisir une photo…")
         self._btn_photo.clicked.connect(self._on_choose_photo)
-        self._btn_photo.setVisible(self._allow_edit)
+        if not self._allow_edit:
+            self._btn_photo.setVisible(False)
         self._btn_photo.setEnabled(self._allow_edit)
         mv.addWidget(self._btn_photo, alignment=Qt.AlignmentFlag.AlignHCenter)
         mv.addWidget(gr_title)
@@ -506,15 +516,24 @@ class PersonnelDossierDialog(QDialog):
             self._btn_pas_add, self._btn_pas_edit, self._btn_pas_del,
             self._btn_aff_add, self._btn_aff_edit, self._btn_aff_del,
         ):
-            w.setVisible(self._allow_edit)
+            # Jamais setVisible(True) ici : le bouton n'a pas encore de parent et
+            # s'afficherait comme une petite fenêtre isolée avant la fiche.
+            if not self._allow_edit:
+                w.setVisible(False)
             w.setEnabled(self._allow_edit)
 
         for w in (self._btn_mal_add, self._btn_mal_edit, self._btn_mal_del):
-            w.setVisible(self._allow_edit)
+            # Jamais setVisible(True) ici : le bouton n'a pas encore de parent et
+            # s'afficherait comme une petite fenêtre isolée avant la fiche.
+            if not self._allow_edit:
+                w.setVisible(False)
             w.setEnabled(self._allow_edit)
 
         for w in (self._btn_stage_add, self._btn_stage_edit, self._btn_stage_del):
-            w.setVisible(self._allow_edit)
+            # Jamais setVisible(True) ici : le bouton n'a pas encore de parent et
+            # s'afficherait comme une petite fenêtre isolée avant la fiche.
+            if not self._allow_edit:
+                w.setVisible(False)
             w.setEnabled(self._allow_edit)
 
         for w in (
@@ -522,7 +541,10 @@ class PersonnelDossierDialog(QDialog):
             self._btn_desertion_add, self._btn_desertion_edit, self._btn_desertion_del,
             self._btn_conge_add, self._btn_conge_edit, self._btn_conge_del,
         ):
-            w.setVisible(self._allow_edit)
+            # Jamais setVisible(True) ici : le bouton n'a pas encore de parent et
+            # s'afficherait comme une petite fenêtre isolée avant la fiche.
+            if not self._allow_edit:
+                w.setVisible(False)
             w.setEnabled(self._allow_edit)
 
         self._tbl_stages.cellDoubleClicked.connect(lambda r, c: self._show_group_sources(self._stage_groups, r))
@@ -538,20 +560,18 @@ class PersonnelDossierDialog(QDialog):
 
         body_lay.addWidget(self._tabs, stretch=1)
 
-        self._body_scroll = QScrollArea()
-        self._body_scroll.setObjectName("PersonnelDossierBodyScroll")
-        self._body_scroll.setWidgetResizable(True)
-        self._body_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self._body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        body.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
-        self._body_scroll.setWidget(body)
-        root.addWidget(self._body_scroll, stretch=1)
+        # Pas de zone défilante autour des onglets : chaque onglet défile déjà lui-même
+        # (deux barres verticales imbriquées sinon).
+        body.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        root.addWidget(body, stretch=1)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.reject)
         close_btn = bb.button(QDialogButtonBox.StandardButton.Close)
         if close_btn:
             close_btn.setText("Fermer")
+            close_btn.setObjectName("PersonnelDossierCloseBtn")
+        bb.setContentsMargins(16, 6, 16, 10)
         root.addWidget(bb)
 
         self._initial_tables_pending = initial_snapshot
@@ -1118,13 +1138,12 @@ class PersonnelDossierDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "Distinctions",
-                "Référentiel médailles / décorations indisponible.\n\n"
-                "Vérifiez la connexion MySQL, puis ouvrez "
-                "Administration et outils → Médailles & décorations pour créer les entrées, "
-                "ou utilisez Importer / Modèle Excel sur cette page.",
+                "Nomenclature des médailles et décorations indisponible.\n\n"
+                "Vérifiez la connexion MySQL, puis complétez la nomenclature dans "
+                "Administration et outils → Médailles & décorations.",
             )
             return
-        dlg = AgentDistinctionEditDialog(self, medailles=meds, decorations=decs)
+        dlg = AgentDistinctionEditDialog(self, medailles=meds, decorations=decs, agent_label=self._row.noms)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         try:
@@ -1144,7 +1163,7 @@ class PersonnelDossierDialog(QDialog):
         existing = self._distinction_rows[row]
         meds, decs = self._distinction_ref_lists()
         dlg = AgentDistinctionEditDialog(
-            self, medailles=meds, decorations=decs, existing=existing
+            self, medailles=meds, decorations=decs, existing=existing, agent_label=self._row.noms
         )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1474,10 +1493,12 @@ class PersonnelDossierDialog(QDialog):
         self._clear_read_error('Distinctions')
         self._tbl_distinctions.setRowCount(len(self._distinction_rows))
         for r, d in enumerate(self._distinction_rows):
-            kind_label = "Médaille" if d.kind == DISTINCTION_KIND_MEDAILLE else "Décoration / ordre"
+            from sme_gend.services.distinction_nomenclature import label_with_grade
+
+            kind_label = "Médaille" if d.kind == DISTINCTION_KIND_MEDAILLE else "Ordre / décoration"
             vals = [
                 kind_label,
-                d.libelle or "—",
+                label_with_grade(d.libelle, d.grade_distinction),
                 fr_date(d.date_attribution),
                 fr_date(d.date_publication_journal),
                 d.numero_arrete or "—",
@@ -1824,8 +1845,10 @@ class PersonnelDossierDialog(QDialog):
         if not self._allow_edit:
             self._lbl_history_admin_hint.hide()
             for w in hist_widgets:
-                w.hide()
+                # Boutons, ou actions du menu « Actions ▾ » (QAction n'a pas hide()).
+                w.hide() if hasattr(w, "hide") else w.setVisible(False)
             self._btn_position_edit.hide()
+            getattr(self, "_sync_actions_button", lambda: None)()
             return
         self._btn_position_edit.setVisible(True)
         self._btn_position_edit.setEnabled(can_hist and self._readonly_snapshot is None)
@@ -1853,6 +1876,14 @@ class PersonnelDossierDialog(QDialog):
                        self._btn_desertion_add, self._btn_conge, self._btn_conge_add):
             button.setEnabled(can_add)
             button.setToolTip("" if can_add else "Droits d'édition SME ou du personnel requis.")
+        getattr(self, "_sync_actions_button", lambda: None)()
+
+    def _sync_actions_button(self) -> None:
+        """« Actions ▾ » n'apparaît que s'il contient au moins une action disponible."""
+        button = getattr(self, "_btn_actions", None)
+        if button is None or button.menu() is None:
+            return
+        button.setVisible(any(action.isVisible() for action in button.menu().actions()))
 
     def _reload_row_from_carriere(self) -> None:
         """Relit la fiche du mois : grade et diplôme suivent le dossier.
@@ -1923,9 +1954,10 @@ class PersonnelDossierDialog(QDialog):
         )
         self._dossier_lay.addWidget(
             self._make_dossier_section(
-                "Distinctions — médailles et décorations / ordres",
-                "Attributions officielles saisies dans le dossier (hors archives SME). "
-                "Configurez les libellés dans <b>Médailles & décorations</b> (menu Administration et outils).",
+                "Distinctions — ordres, décorations et médailles",
+                "Distinctions reçues par l'agent, avec leur grade ou classe et le décret. "
+                "Liste officielle et vue de tous les agents décorés : <b>Médailles & décorations</b> "
+                "(Administration et outils).",
                 self._tbl_distinctions,
                 dist_bar,
             )
@@ -2152,25 +2184,26 @@ class PersonnelDossierDialog(QDialog):
         )
         self._subtitle.setText(sub or "—")
 
+        from sme_gend.ui.dossier_placeholders import grade_placeholder, initials_placeholder
         self._set_image_label(
             self._photo,
             snapshot["media"]["photo"] if snapshot is not None else identity_photo_path(self._settings, self._media_person_key()),
-            self.style().standardIcon(
-                getattr(QStyle.StandardPixmap, "SP_UserIcon", QStyle.StandardPixmap.SP_FileDialogContentsView)
-            ).pixmap(96, 96),
+            initials_placeholder(nom if nom != "—" else "", 150),
         )
         self._set_image_label(
             self._grade_pix,
             snapshot["media"]["grade"] if snapshot is not None else grade_insignia_path(r.grade, self._ref.grades()),
-            self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation).pixmap(
-                64, 64
-            ),
+            grade_placeholder((r.grade or "").strip(), 120),
             max_w=180,
             max_h=120,
         )
 
         root = snapshot["media"]["root"] if snapshot is not None else personnel_media_root()
         key = self._media_person_key()
+        self._photo.setToolTip(f"Photo de l'agent : {root / 'photos' / f'{key}.jpg'}")
+        self._grade_pix.setToolTip(
+            "Insigne du grade, configuré dans Référentiel → Grades → Insigne (image).\n"
+            f"Dossier : {root / 'grades'}")
         self._media_hint.setText(
             f"<b>Médias locaux</b> :<br/>"
             f"• Photo agent : bouton ci-dessus → "
@@ -2257,8 +2290,8 @@ class PersonnelDossierDialog(QDialog):
                 val.setObjectName("DossierFieldValueAlert")
             else:
                 val.setObjectName("DossierFieldValue")
-            grid.addWidget(lbl, row_i * 2, col_i)
-            grid.addWidget(val, row_i * 2 + 1, col_i)
+            grid.addWidget(lbl, row_i * 2, col_i, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(val, row_i * 2 + 1, col_i, Qt.AlignmentFlag.AlignTop)
         for c in range(COLS):
             grid.setColumnStretch(c, 1)
         v.addLayout(grid)

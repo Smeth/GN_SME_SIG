@@ -15,6 +15,7 @@ l'état d'avant, dans une seule transaction, après avoir vérifié que rien n'a
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -161,3 +162,20 @@ def _journal(settings, agent_id, restored) -> None:
                                        reason="edition_sme_undo", enabled=True)
         if request:
             acknowledge_projection(settings, agent_id, SOURCE_COMPONENTS[table], request)
+
+
+@contextmanager
+def tracked_change(settings, carriere_id, sink):
+    """Copie avant/après de l'historique d'un agent, pour Ctrl+Z d'une action groupée.
+
+    À utiliser DANS la transaction de l'agent (``_personnel_write``). Sans ``sink``,
+    ne fait rien. Le résultat n'est rangé dans ``sink`` qu'une fois l'écriture finie.
+    """
+    if sink is None:
+        yield
+        return
+    before = capture_position_state(settings, carriere_id)
+    yield
+    undo = diff_position_state(before, capture_position_state(settings, carriere_id))
+    if not undo.empty:
+        sink[str(carriere_id)] = undo

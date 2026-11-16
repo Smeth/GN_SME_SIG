@@ -11,7 +11,7 @@ from sme_gend.ui.confirm_dialogs import confirm_yes_no
 
 
 class MonthFillDialog(QDialog):
-    def __init__(self, parent, settings, sources):
+    def __init__(self, parent, settings, sources, *, source=None, target=None):
         super().__init__(parent)
         self._settings, self._plan, self.result_data = settings, None, None
         self.setWindowTitle('Remplir un mois à partir d’un autre')
@@ -70,11 +70,18 @@ class MonthFillDialog(QDialog):
         root.addLayout(buttons)
         self._target.dateChanged.connect(self._invalidate)
         self._source.currentIndexChanged.connect(self._source_changed)
-        preferred = settings.mysql_view_mois
+        preferred = source or getattr(settings, 'mysql_view_mois', None)
         index = self._source.findData(preferred)
         if index >= 0:
             self._source.setCurrentIndex(index)
         self._source_changed()
+        # Préréglage (ex. après une clôture : mois clôturé → nouveau mois de travail).
+        if target:
+            try:
+                year, month = int(str(target)[:4]), int(str(target)[5:7])
+                self._target.setDate(QDate(year, month, 1))
+            except (TypeError, ValueError):
+                pass
 
     def _invalidate(self, *_):
         self._plan = None
@@ -147,7 +154,7 @@ class MonthFillDialog(QDialog):
         self.accept()
 
 
-def run_month_fill_dialog(parent, settings):
+def run_month_fill_dialog(parent, settings, *, source=None, target=None):
     if not service.can_fill_month():
         QMessageBox.warning(parent, 'Reprise mensuelle', 'Cette action exige un administrateur autorisé à importer les données mensuelles.')
         return False
@@ -162,7 +169,7 @@ def run_month_fill_dialog(parent, settings):
     if not sources:
         QMessageBox.information(parent, 'Reprise mensuelle', 'Aucun mois ne contient d’effectifs à reprendre.')
         return False
-    dialog = MonthFillDialog(parent, settings, sources)
+    dialog = MonthFillDialog(parent, settings, sources, source=source, target=target)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return False
     window = parent.window()

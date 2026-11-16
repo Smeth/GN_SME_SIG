@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.numerique_satellite import StageDetail
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
@@ -78,6 +79,7 @@ class StageStartDialog(QDialog):
                 form.addRow('Session (facultatif) :', self._session)
             form.addRow("Date début * :" if with_fiche else 'Date début :', self._deb)
             form.addRow("Date fin :", self._fin)
+            form.addRow(required_fields_note())
         else:
             note = QLabel(
                 "Aucune fiche satellite pour le stage interne — "

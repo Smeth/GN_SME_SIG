@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
     QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.auth_guard import session_has_admin_role, session_has_permission
 from sme_gend.ui.bg_task import run_in_background, run_with_progress
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
@@ -63,6 +64,7 @@ class DatedMovementEditDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         layout.addWidget(info)
         layout.addWidget(buttons)
 

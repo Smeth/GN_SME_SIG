@@ -42,18 +42,23 @@ def _records(cur, sql, params=()):
     return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
-def _project_rows(settings, rows, components_by_agent, *, after=None, effective_bounds=None):
-    """Load each history family in batches, then apply changed fields in CASE batches."""
+def _project_rows(settings, rows, components_by_agent, *, after=None, effective_bounds=None, dry_run=False):
+    """Load each history family in batches, then apply changed fields in CASE batches.
+
+    ``dry_run`` : calcule seulement ; retourne la liste (id ligne, {colonne: valeur
+    selon l'historique}) sans rien écrire (contrôle des écarts).
+    """
     if not rows:
-        return 0
+        return [] if dry_run else 0
     with operation_progress((('histories', 'Lecture des historiques par lots'),
                              ('compute', 'Calcul des situations des agents'),
                              ('write', 'Application des situations modifiées'))) as operation:
         return _project_rows_with_progress(settings, rows, components_by_agent,
-            after=after, effective_bounds=effective_bounds, operation=operation)
+            after=after, effective_bounds=effective_bounds, operation=operation, dry_run=dry_run)
 
 
-def _project_rows_with_progress(settings, rows, components_by_agent, *, after, effective_bounds, operation):
+def _project_rows_with_progress(settings, rows, components_by_agent, *, after, effective_bounds, operation,
+                                dry_run=False):
     operation.start('histories')
     from sme_gend.models.liste_generale import ListeGeneraleRow
     from sme_gend.services.mysql_ref_etl import load_ref_cache_from_db, load_subdiv_flat_rows, prepare_carriere_write_fields
@@ -133,6 +138,8 @@ def _project_rows_with_progress(settings, rows, components_by_agent, *, after, e
                 if index % 100 == 0 or index == len(rows):
                     operation.update('compute', current=index, total=len(rows), detail=f'{index:,}/{len(rows):,} situation(s) calculée(s)')
             operation.finish('compute')
+            if dry_run:
+                return changes
             operation.start('write', total=len(changes))
             for offset in range(0, len(changes), 200):
                 batch = changes[offset:offset + 200]
@@ -296,3 +303,67 @@ def _prepare_month_projection_with_progress(settings, target_month, source_month
     from sme_gend.services.operation_commit_progress import finish_after_commit
     finish_after_commit(settings, operation, 'audit', detail='Projection enregistrée dans MySQL')
     return MonthProjectionResult(target, int(pid), created, len(components), revision, changed)
+
+
+GAP_LABELS = {
+    'position_admin_libelle': 'Position', 'grade_libelle': 'Grade', 'date_grade': 'Date de grade',
+    'structure_code': 'Structure', 'fonction_libelle': 'Fonction',
+    'subdivision_arme_libelle': 'Subdivision', 'diplome_libelle': 'Diplôme',
+    'date_obtention': "Date d'obtention",
+}
+
+
+def compare_month_with_history(settings, month):
+    """Écarts entre les lignes d'un mois OUVERT et ce que donne l'historique daté.
+
+    Option C : rien n'est corrigé ici. Chaque écart est (ligne, agent, champ,
+    valeur du mois, valeur selon l'historique) ; l'utilisateur choisit ensuite.
+    """
+    from sme_gend.services.month_freeze import closed_period_ids
+    month = _month(month)
+    with MySQLConnection(settings).connect(read_only=True) as conn:
+        with conn.cursor() as cur:
+            from sme_gend.services.month_period_scope import month_period_ids
+            period_ids = month_period_ids(cur, month)
+            if not period_ids:
+                return []
+            if set(period_ids) <= closed_period_ids(cur):
+                raise ValueError(f"Le mois {month} est clôturé : il ne change plus (option C).")
+            rows = _records(cur, 'SELECT c.*,p.annee_mois,a.legacy_access_id FROM carriere_situation c '
+                'JOIN sme_periode p ON p.id=c.sme_periode_id JOIN agent a ON a.id=c.agent_id '
+                'WHERE p.id IN (' + ','.join(['%s'] * len(period_ids)) + ')', tuple(period_ids))
+    components = {int(row['agent_id']): {'position', 'grade', 'diplome', 'affectation'} for row in rows}
+    changes = _project_rows(settings, rows, components, dry_run=True)
+    by_id = {int(row['id']): row for row in rows}
+    gaps = []
+    for cid, values in changes:
+        row = by_id[cid]
+        for column, expected in values.items():
+            if column in GAP_LABELS:
+                gaps.append({'carriere_id': cid, 'agent_id': int(row['agent_id']),
+                             'legacy_id': row.get('legacy_access_id'), 'column': column,
+                             'label': GAP_LABELS[column], 'current': row.get(column),
+                             'expected': expected, 'values': values})
+    return gaps
+
+
+def align_on_history(settings, gaps) -> int:
+    """Aligne les lignes choisies sur l'historique (tous les champs de la composante)."""
+    from sme_gend.services.personnel_service import _personnel_write
+    from sme_gend.services.business_audit import record_business_action
+    done = 0
+    with _personnel_write(settings, reason='history_alignment'):
+        with MySQLConnection(settings).connect() as conn:
+            with conn.cursor() as cur:
+                for cid, values in {g['carriere_id']: g['values'] for g in gaps}.items():
+                    columns = sorted(values)
+                    cur.execute('SELECT ' + ','.join(columns) + ' FROM carriere_situation WHERE id=%s FOR UPDATE',
+                                (cid,))
+                    before = dict(zip(columns, cur.fetchone() or ()))
+                    cur.execute('UPDATE carriere_situation SET ' + ','.join(f'{c}=%s' for c in columns) +
+                                ' WHERE id=%s', (*(values[c] for c in columns), cid))
+                    record_business_action(settings, action='history_alignment', module='personnel',
+                                           entity_id=str(cid), before={k: str(v) for k, v in before.items()},
+                                           after={k: str(values[k]) for k in columns})
+                    done += 1
+    return done

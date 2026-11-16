@@ -14,6 +14,7 @@ MODULE_LABELS = {
     'workflow': 'Opérations mensuelles', 'referentiel': 'Référentiels',
     'liste_present': 'Liste des présents', 'configuration': 'Configuration',
     'mission': 'Missions', 'conge': 'Congés', 'desertion': 'Désertions',
+    'reference': 'Référentiels', 'workspace': 'Espace de travail',
 }
 OPERATION_LABELS = {
     **ACTION_LABELS_FR, 'doc_gen': 'Document généré', 'create': 'Création',
@@ -43,6 +44,10 @@ OPERATION_LABELS = {
     'session_revoked': 'Session révoquée', 'sessions_revoked_all': 'Sessions révoquées',
     'auth_settings': 'Paramètres de connexion modifiés',
     'role_updated': 'Rôle modifié', 'permission_updated': 'Permission modifiée',
+    'grade_insignia_change': 'Insigne de grade modifié', 'fonction_create': 'Fonction créée',
+    'workflow_task_create': 'Tâche créée', 'sme_active_month': 'Mois de travail changé',
+    'sme_preclosure_report': 'Contrôle avant clôture', 'punition_update': 'Fiche punition modifiée',
+    'user_paths_mysql_settings_saved': 'Connexion MySQL du poste enregistrée',
 }
 
 
@@ -97,12 +102,23 @@ def search_activity_audit(query, *, settings=None):
 def activity_action_label(entry):
     module = str(entry.get('module') or '')
     action = str(entry.get('action') or '')
+    payload = entry.get('payload') if isinstance(entry.get('payload'), dict) else {}
+    if module == 'doc_gen' and payload.get('doc_type'):
+        from sme_gend.services.doc_gen_readable import doc_type_label
+        return f"{MODULE_LABELS['doc_gen']} — {doc_type_label(payload.get('doc_type'))}"
     return f"{MODULE_LABELS.get(module, module or 'Autre')} — {OPERATION_LABELS.get(action, action)}"
 
 
 def activity_detail(entry):
     payload = entry.get('payload') or {}
     if not isinstance(payload, dict): return ''
+    from sme_gend.services.audit_readable import activity_readable_detail
+    try:
+        text = activity_readable_detail({**entry, 'payload': payload})
+    except Exception:
+        text = ''
+    if text and text != '—':
+        return text
     detail = payload.get('detail') or payload.get('motif') or payload.get('edit_motif')
     if detail: return str(detail)
     if entry.get('module') == 'doc_gen':

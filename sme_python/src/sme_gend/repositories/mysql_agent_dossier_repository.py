@@ -178,7 +178,8 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
                            d.ref_medaille_id, d.ref_decoration_id,
                            COALESCE(rm.libelle_court, rm.code, rd.libelle_court, rd.code, ''),
                            d.date_attribution, d.date_publication_journal,
-                           d.numero_arrete, d.date_arrete, d.citation, d.source
+                           d.numero_arrete, d.date_arrete, d.citation, d.source,
+                           d.grade_distinction
                     FROM agent_distinction d
                     LEFT JOIN ref_medaille rm ON rm.id = d.ref_medaille_id
                     LEFT JOIN ref_decoration rd ON rd.id = d.ref_decoration_id
@@ -207,6 +208,7 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
         date_arrete: date | None = None,
         citation: str | None = None,
         source: str | None = None,
+        grade_distinction: str | None = None,
     ) -> int:
         k = (kind or "").strip().lower()
         if k == DISTINCTION_KIND_MEDAILLE:
@@ -224,15 +226,16 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
                 cur.execute(
                     """
                     INSERT INTO agent_distinction (
-                      agent_id, ref_medaille_id, ref_decoration_id,
+                      agent_id, ref_medaille_id, ref_decoration_id, grade_distinction,
                       date_attribution, date_publication_journal,
                       numero_arrete, date_arrete, citation, source
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         int(agent_id),
                         int(ref_medaille_id) if ref_medaille_id else None,
                         int(ref_decoration_id) if ref_decoration_id else None,
+                        (grade_distinction or "").strip() or None,
                         date_attribution,
                         date_publication_journal,
                         (numero_arrete or "").strip() or None,
@@ -257,6 +260,7 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
         date_arrete: date | None = None,
         citation: str | None = None,
         source: str | None = None,
+        grade_distinction: str | None = None,
     ) -> None:
         k = (kind or "").strip().lower()
         if k == DISTINCTION_KIND_MEDAILLE:
@@ -274,7 +278,7 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
                 cur.execute(
                     """
                     UPDATE agent_distinction SET
-                      ref_medaille_id=%s, ref_decoration_id=%s,
+                      ref_medaille_id=%s, ref_decoration_id=%s, grade_distinction=%s,
                       date_attribution=%s, date_publication_journal=%s,
                       numero_arrete=%s, date_arrete=%s, citation=%s, source=%s
                     WHERE id=%s
@@ -282,6 +286,7 @@ class MySQLAgentDossierRepository(BaseMySQLRepository):
                     (
                         int(ref_medaille_id) if ref_medaille_id else None,
                         int(ref_decoration_id) if ref_decoration_id else None,
+                        (grade_distinction or "").strip() or None,
                         date_attribution,
                         date_publication_journal,
                         (numero_arrete or "").strip() or None,

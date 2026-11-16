@@ -237,8 +237,11 @@ class _QuickEditPanel(QWidget):
         self._sec_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self._sec_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._sec_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # Compressible (60 à 180 px) : sur un petit écran, la liste des subdivisions
+        # garde au moins 100 px au lieu d'être écrasée.
+        self._sec_list.setMinimumHeight(60)
         self._sec_list.setMaximumHeight(180)
-        self._sec_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._sec_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self._sec_list.currentItemChanged.connect(self._on_sec_select)
         self._sec_list.model().rowsMoved.connect(self._on_sec_dragged)
 
@@ -285,6 +288,7 @@ class _QuickEditPanel(QWidget):
         self._sub_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._sub_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._sub_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._sub_list.setMinimumHeight(100)
         self._sub_list.model().rowsMoved.connect(self._on_sub_dragged)
         self._sub_list.itemDoubleClicked.connect(self._rename_sub_inline)
         self._sub_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

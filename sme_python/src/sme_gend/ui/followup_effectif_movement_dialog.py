@@ -1,5 +1,6 @@
 """Ask for a monthly gain/loss only after the original action has succeeded."""
 from copy import deepcopy
+from sme_gend.ui.widgets.required_note import required_fields_note
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                               QLabel, QLineEdit, QMessageBox, QVBoxLayout)
 
@@ -27,6 +28,7 @@ class FollowupMovementDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f'{count} agent(s) concerné(s).'))
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         note = QLabel('Cette déclaration concerne uniquement Gains & Pertes.\n'
                       'L’agent créé ou le détachement reste enregistré si vous ignorez cette étape.')
         note.setWordWrap(True)

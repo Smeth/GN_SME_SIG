@@ -120,7 +120,7 @@ class PadminSatelliteDialog(QDialog):
         hint = QLabel(
             f"Position : <b>{padmin_label_for_kind(kind)}</b> — "
             "informations pour la situation numérique.<br>"
-            "<b>* : champ obligatoire.</b><br>"
+            + ("Tous les champs sont facultatifs.<br>" if kind == "malade" else "<b>* : champ obligatoire.</b><br>") +
             "Dates : <b>jj/mm/aaaa</b> (chiffres seuls, barres automatiques, ou 📅)."
         )
         hint.setWordWrap(True)
@@ -131,9 +131,9 @@ class PadminSatelliteDialog(QDialog):
             self._f1.set_from_text(malade.date_constat if malade else None)
             self._f2 = QLineEdit(malade.pathologie if malade else "")
             self._f3 = QLineEdit(malade.obs if malade else "")
-            form.addRow("Date constat *", self._f1)
+            form.addRow("DateConstat", self._f1)
             form.addRow("Pathologie", self._f2)
-            form.addRow("Observations", self._f3)
+            form.addRow("Obs", self._f3)
         elif kind == "mission":
             self._f1 = QLineEdit(mission.nature if mission else "")
             self._f2 = QLineEdit(mission.lieu_mission if mission else "")
@@ -141,9 +141,9 @@ class PadminSatelliteDialog(QDialog):
             self._f4 = FrenchDateEdit()
             self._f4.set_from_text(mission.date_depart if mission else None)
             form.addRow("Nature *", self._f1)
-            form.addRow("Lieu", self._f2)
-            form.addRow("Réf/note", self._f3)
-            form.addRow("Date départ", self._f4)
+            form.addRow("LieuMission", self._f2)
+            form.addRow("Refnds", self._f3)
+            form.addRow("DateDepart", self._f4)
         else:
             ddf = (stage.date_debut_fin or "") if stage else ""
             deb, fin = "", ""
@@ -163,13 +163,13 @@ class PadminSatelliteDialog(QDialog):
             self._f3.set_from_text(deb.strip() or None)
             self._f4 = FrenchDateEdit()
             self._f4.set_from_text(fin.strip() or None)
-            form.addRow("Nature *", self._f1)
-            form.addRow("Lieu", self._f2)
+            form.addRow("Naturestage *", self._f1)
+            form.addRow("LieuStage", self._f2)
             form.addRow("Réf/note (facultatif)", self._stage_ref)
             if kind == 'stage_interne':
                 form.addRow('Session (facultatif)', self._stage_session)
-            form.addRow("Date début", self._f3)
-            form.addRow("Date fin", self._f4)
+            form.addRow("DateDebutFin : début", self._f3)
+            form.addRow("DateDebutFin : fin", self._f4)
 
         # Bouton « Passer » supprimé : il annulait en réalité tout l'enregistrement de la
         # fiche agent. Seuls OK (enregistrer avec la fiche) et Annuler restent.
@@ -193,13 +193,6 @@ class PadminSatelliteDialog(QDialog):
             try:
                 date_constat = _validate_optional_date(self, self._f1, "la date de constat")
             except ValueError:
-                return
-            if not date_constat:
-                QMessageBox.warning(
-                    self,
-                    "Fiche maladie",
-                    "Saisissez une date de constat valide (jj/mm/aaaa).",
-                )
                 return
             self._result = SatelliteFormResult(
                 kind="malade",
@@ -293,9 +286,9 @@ class BulkMissionStageDialog(QDialog):
         self._md = FrenchDateEdit()
         self._mp = QLineEdit()
         self._mo = QLineEdit()
-        f0.addRow("Date constat *", self._md)
+        f0.addRow("DateConstat", self._md)
         f0.addRow("Pathologie", self._mp)
-        f0.addRow("Observations", self._mo)
+        f0.addRow("Obs", self._mo)
         self._stack.addWidget(w0)
         # 1 mission
         w1 = QWidget()
@@ -305,9 +298,9 @@ class BulkMissionStageDialog(QDialog):
         self._mr = QLineEdit()
         self._mdep = FrenchDateEdit()
         f1.addRow("Nature *", self._mn)
-        f1.addRow("Lieu", self._ml)
-        f1.addRow("Réf/note", self._mr)
-        f1.addRow("Date départ", self._mdep)
+        f1.addRow("LieuMission", self._ml)
+        f1.addRow("Refnds", self._mr)
+        f1.addRow("DateDepart", self._mdep)
         self._stack.addWidget(w1)
         # 2 stage (shared)
         w2 = QWidget()
@@ -323,13 +316,13 @@ class BulkMissionStageDialog(QDialog):
         self._ssession.setPlaceholderText('Facultatif')
         self._sd = FrenchDateEdit()
         self._sf = FrenchDateEdit()
-        f2.addRow("Nature *", self._sn)
-        f2.addRow("Lieu", self._sl)
+        f2.addRow("Naturestage *", self._sn)
+        f2.addRow("LieuStage", self._sl)
         f2.addRow("Réf/note (facultatif)", self._sr)
         f2.addRow('Session (facultatif)', self._ssession)
         self._session_label = f2.labelForField(self._ssession)
-        f2.addRow("Date début", self._sd)
-        f2.addRow("Date fin", self._sf)
+        f2.addRow("DateDebutFin : début", self._sd)
+        f2.addRow("DateDebutFin : fin", self._sf)
         self._stack.addWidget(w2)
 
         self._kind_combo.currentIndexChanged.connect(self._sync_stack)
@@ -386,10 +379,6 @@ class BulkMissionStageDialog(QDialog):
                 _validate_optional_date(self, self._sd, "la date de début")
                 _validate_optional_date(self, self._sf, "la date de fin")
         except ValueError:
-            return
-        if k == 'malade' and not date_constat:
-            QMessageBox.warning(self, 'Date obligatoire', 'Renseignez la date de constat de la maladie.')
-            self._md.setFocus()
             return
         if k == "malade":
             res = SatelliteFormResult(

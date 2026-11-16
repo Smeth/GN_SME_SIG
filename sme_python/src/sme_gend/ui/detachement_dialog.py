@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QVBoxLayout,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.detachement import DetachementFiche
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
@@ -70,6 +71,7 @@ class DetachementDialog(QDialog):
             label.setWordWrap(True)
             layout.addWidget(label)
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         layout.addWidget(buttons)
 
     def _read(self) -> DetachementFiche | None:

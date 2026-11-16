@@ -55,6 +55,9 @@ def _format_mysql_error(raw):
     low = text.casefold()
     if not text:
         return "Connexion MySQL impossible."
+    share = _format_network_share_error(raw)
+    if share:
+        return share
     code = raw.args[0] if isinstance(raw, BaseException) and raw.args else None
     if code in (2006, 2013) or 'server has gone away' in low or 'lost connection to mysql' in low:
         if 'timed out' in low or 'timeout' in low:
@@ -117,3 +120,29 @@ def startup_mysql_help_html(*, paths_file: str) -> str:
         f"<p>Enregistrement : <code>{paths_file}</code></p>"
         "<p>Après démarrage : menu <b>Fichier → Configuration MySQL et chemins…</b></p>"
     )
+
+
+# Erreurs Windows d'accès à un partage réseau (\\serveur\dossier).
+_SHARE_ERRORS = {
+    1326: "le nom d'utilisateur ou le mot de passe Windows pour ce serveur est refusé",
+    5: "l'accès à ce dossier est refusé pour votre compte Windows",
+    53: "le serveur est introuvable sur le réseau",
+    67: "le nom du partage est introuvable sur le serveur",
+    1311: "aucun serveur d'authentification n'est disponible",
+    1219: "une autre connexion à ce serveur utilise déjà d'autres identifiants",
+}
+
+
+def _format_network_share_error(raw) -> str | None:
+    """Message lisible quand un dossier réseau (photos, documents, sauvegardes) est inaccessible."""
+    if not isinstance(raw, OSError):
+        return None
+    reason = _SHARE_ERRORS.get(getattr(raw, "winerror", None))
+    path = str(getattr(raw, "filename", "") or "")
+    if reason is None or not path.startswith("\\\\"):
+        return None
+    server = path.lstrip("\\").split("\\")[0]
+    return (f"Le dossier réseau partagé est inaccessible : {reason}.\n\n"
+            f"Dossier : {path}\n\n"
+            f"Ouvrez \\\\{server} une fois dans l'Explorateur Windows et enregistrez les identifiants "
+            "fournis par l'administrateur, ou demandez-lui de vérifier les droits du partage.")

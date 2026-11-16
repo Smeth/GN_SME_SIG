@@ -29,31 +29,36 @@ class OperationProgressDialog(QDialog):
         self._bar = QProgressBar()
         self._bar.setRange(0, 100)
         self._bar.setValue(0)
-        self._bar.setTextVisible(True)
-        self._bar.setFormat('%p %')
-        self._bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._bar.setMinimumHeight(28)
+        # Barre fine sans texte : le pourcentage est affiché une seule fois, à droite.
+        self._bar.setTextVisible(False)
+        self._bar.setFixedHeight(10)
         self._percentage = QLabel('0 %')
         percent_font = self._percentage.font()
         percent_font.setBold(True)
         percent_font.setPointSize(max(12, percent_font.pointSize()+2))
         self._percentage.setFont(percent_font)
         self._percentage.setMinimumWidth(58)
+        self._percentage.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         progress_row = QHBoxLayout()
+        progress_row.setSpacing(12)
         progress_row.addWidget(self._bar, 1)
         progress_row.addWidget(self._percentage)
         self._detail = QLabel('Préparation…')
         self._detail.setWordWrap(True)
         self._detail.setTextFormat(Qt.TextFormat.PlainText)
+        self._detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._counter = QLabel()
         self._counter.setObjectName('settingsPathsHint')
         self._close = QPushButton('Fermer')
+        self._close.setObjectName('primaryButton')
         self._close.clicked.connect(self.accept)
         self._close.hide()
         buttons = QHBoxLayout()
         buttons.addStretch()
         buttons.addWidget(self._close)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
         layout.addWidget(self._heading)
         layout.addLayout(progress_row)
         layout.addWidget(self._detail)
@@ -102,11 +107,19 @@ class OperationProgressDialog(QDialog):
     def failure(self, message):
         self._finished = True
         self._failed = True
-        self._heading.setText('Opération interrompue')
+        from sme_gend.ui.theme import theme_palette
+        self._heading.setText('⚠  Opération interrompue')
+        self._heading.setStyleSheet(f"color: {theme_palette()['error']};")
+        # La barre reste figée à l'étape atteinte, en rouge.
+        self._bar.setProperty('failed', True)
+        self._bar.style().unpolish(self._bar)
+        self._bar.style().polish(self._bar)
         self._detail.setText(message)
         self._counter.setText('Opération non terminée — consultez le détail ci-dessus.')
         self._close.show()
         self._close.setFocus()
+        # Le message d'erreur peut tenir sur plusieurs paragraphes : la fenêtre s'agrandit.
+        self.adjustSize()
 
     def unconfirmed(self):
         """The caller handles a False/error envelope; never flash a false 100%."""

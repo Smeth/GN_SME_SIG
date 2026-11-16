@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.search_text import normalize_search_text
 
 from pathlib import Path
@@ -50,12 +51,16 @@ class GradeTableModel(QAbstractTableModel):
     COL_PREF = 3
     COL_EFFECTIF = 4
 
-    _HEADERS = ("", "Code", "Libellé", "Préséance", "Effectif renseigné")
+    _HEADERS = ("", "Code", "Libellé", "Préséance", "Effectif du mois")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._rows: list[GradeRefRow] = []
         self._icons = {}
+        self._month_counts: dict[str, int] = {}
+
+    def set_month_counts(self, counts: dict[str, int]) -> None:
+        self._month_counts = dict(counts)
 
     def set_media(self, media):
         self._icons = {code: QIcon(QPixmap.fromImage(image)) for code, (image, path) in media.items()
@@ -113,7 +118,7 @@ class GradeTableModel(QAbstractTableModel):
         if col == self.COL_PREF:
             return "" if row.pref_ord is None else str(row.pref_ord)
         if col == self.COL_EFFECTIF:
-            return "" if row.effectif_g is None else str(row.effectif_g)
+            return str(self._month_counts.get(row.code, 0))
         return None
 
     def headerData(  # noqa: N802
@@ -176,7 +181,7 @@ class GradeEditDialog(QDialog):
         pref_hint.setObjectName("GradeEditHint")
         form.addRow("Préséance", self._pref)
         form.addRow("", pref_hint)
-        form.addRow("Effectif renseigné", self._eff)
+        form.addRow("Effectif Access (manuel)", self._eff)
 
         self._insignia_preview = QLabel()
         self._insignia_preview.setObjectName("GradeDetailInsignia")
@@ -216,6 +221,7 @@ class GradeEditDialog(QDialog):
 
         lay = QVBoxLayout(self)
         lay.addLayout(body)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
     def _refresh_insignia_preview(self) -> None:
@@ -417,7 +423,8 @@ class _GradeDetailPanel(QFrame):
         self._empty.show()
         self.set_actions_enabled(False)
 
-    def show_grade(self, row: GradeRefRow, *, usage_count: int | None, media=None) -> None:
+    def show_grade(self, row: GradeRefRow, *, usage_count: int | None, media=None,
+                   month_count: int | None = None) -> None:
         self._empty.hide()
         self._content.show()
         self.set_actions_enabled(True)
@@ -450,7 +457,7 @@ class _GradeDetailPanel(QFrame):
             insigne_txt = "○ Aucun insigne"
             insigne_color = "#e65100"
 
-        eff = "—" if row.effectif_g is None else str(row.effectif_g)
+        month = "—" if month_count is None else f"{month_count} agent(s)"
         usage = (
             f"{usage_count} agent(s)"
             if usage_count is not None
@@ -465,7 +472,8 @@ class _GradeDetailPanel(QFrame):
         self._meta.setText(
             f"<p><span style='color:{insigne_color};'>{insigne_txt}</span></p>"
             f"<p><b>Préséance :</b> {pref_txt}</p>"
-            f"<p><b>Effectif renseigné :</b> {eff}</p><p><b>Agents (archives comprises) :</b> {usage}</p>"
+            f"<p><b>Effectif du mois consulté :</b> {month}</p>"
+            f"<p><b>Agents ayant eu ce grade (tous mois) :</b> {usage}</p>"
         )
 
         if path is not None:
@@ -490,6 +498,7 @@ class GradesView(QWidget):
         self._reload_again = False
         self._media = {}
         self._usage = {}
+        self._month_counts: dict[str, int] = {}
 
         header = QFrame()
         header.setObjectName("GradeReferentielHeader")
@@ -628,6 +637,7 @@ class GradesView(QWidget):
             invalidate_grade_media_cache()
             rows = service.grades()
             usage = service.grade_usage_counts()
+            month_counts = service.grade_month_counts()
             media = {}
             for row in rows:
                 path = grade_insignia_path(row.code, rows)
@@ -636,14 +646,15 @@ class GradesView(QWidget):
                     image = image.scaled(240, 180, Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation)
                 media[row.code] = (image, path)
-            return rows, usage, media
+            return rows, usage, media, month_counts
         def done(payload):
             self._reload_busy = False
             if self._reload_again:
                 self._reload_again = False
                 self.reload()
                 return
-            self._all_rows, self._usage, self._media = payload
+            self._all_rows, self._usage, self._media, self._month_counts = payload
+            self._model.set_month_counts(self._month_counts)
             self._model.set_media(self._media)
             self._btn.setEnabled(True)
             self._btn_add.setEnabled(session_has_permission("referentiels.grades"))
@@ -671,7 +682,9 @@ class GradesView(QWidget):
                 or q in normalize_search_text(r.libelle)]
         self._visible_rows = rows
         self._model.set_rows(rows)
-        self._count_lbl.setText(f"{len(rows)} grade(s) affiché(s) sur {len(self._all_rows)}"
+        total = sum(self._month_counts.get(r.code, 0) for r in rows)
+        self._count_lbl.setText(f"{len(rows)} grade(s) affiché(s) sur {len(self._all_rows)} — "
+                                f"{total} agent(s) dans le mois consulté"
                                 if rows else "Aucun grade correspondant à la recherche.")
         if rows:
             index = next((i for i, r in enumerate(rows) if r.code == selected_code), 0)
@@ -692,7 +705,8 @@ class GradesView(QWidget):
         if row is None:
             self._detail.show_empty()
             return
-        self._detail.show_grade(row, usage_count=self._usage.get(row.code), media=self._media.get(row.code))
+        self._detail.show_grade(row, usage_count=self._usage.get(row.code), media=self._media.get(row.code),
+                                month_count=self._month_counts.get(row.code, 0))
         permitted = not self._reload_busy and session_has_permission("referentiels.grades")
         self._detail.set_actions_enabled(permitted)
         used = self._usage.get(row.code, 0) > 0

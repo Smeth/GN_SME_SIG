@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.search_text import search_values
 
 from pathlib import Path
@@ -202,6 +203,10 @@ class GainPerteEditDialog(QDialog):
         self._motif_combo = QComboBox()
         self._motif_combo.setEditable(True)
         self._motif_combo.currentTextChanged.connect(lambda _t: self._sync_date_ref_visibility())
+        self._motif_combo.setToolTip(
+            "Indiquez un motif ou, à défaut, une observation. "
+            "Avec le motif « AUTRE », l'observation est obligatoire."
+        )
         self._mois_sme_combo = QComboBox()
         self._mois_sme_combo.setToolTip(
             "Mois SME auquel le mouvement est rattaché (affichage, numérique, exports). "
@@ -228,14 +233,14 @@ class GainPerteEditDialog(QDialog):
         self._date_ref = FrenchDateEdit()
         self._date_ref.setToolTip("Date du décès (obligatoire pour une perte « décès »).")
 
-        self._form.addRow("ID (personnel / réf.) :", id_row)
+        self._form.addRow("ID (personnel / réf.) * :", id_row)
         self._form.addRow("Grade :", self._grade_le)
         self._form.addRow("Nom :", self._nom_le)
         self._form.addRow("Objet :", self._obj_combo)
         self._form.addRow("Motif :", self._motif_combo)
         self._form.addRow("Date de décès * :", self._date_ref)
-        self._form.addRow("Mois SME (rattachement) :", self._mois_sme_combo)
-        self._form.addRow("Cdsme (MMYYYY) :", cdsme_row)
+        self._form.addRow("Mois SME (rattachement) * :", self._mois_sme_combo)
+        self._form.addRow("Cdsme (MMYYYY) * :", cdsme_row)
         self._form.addRow("Observation :", self._obs_le)
 
         init_mois = (
@@ -305,6 +310,7 @@ class GainPerteEditDialog(QDialog):
         bb.rejected.connect(self.reject)
         root = QVBoxLayout(self)
         root.addLayout(self._form)
+        root.addWidget(required_fields_note())
         root.addWidget(bb)
 
     def _populate_mois_sme_combo(self, choices: list[str], select_ym: str | None) -> None:

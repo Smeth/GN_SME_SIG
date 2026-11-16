@@ -9,6 +9,7 @@ from sme_gend.config.auth_permissions import (
     ROLE_OPERATEUR,
     ROLE_SUPER_ADMIN,
     admin_role_permissions,
+    all_permission_ids,
     default_roles_seed,
     is_super_admin_role,
     is_system_protected_role,
@@ -210,3 +211,42 @@ from contextlib import nullcontext
 def isolated_auth_transaction(monkeypatch):
     monkeypatch.setattr('sme_gend.services.shared_reference_write.shared_data_write',lambda *a,**kw:nullcontext())
     monkeypatch.setattr('sme_gend.services.audit_log._append_audit_mysql',lambda **kw:None)
+
+
+def test_old_saved_operator_receives_permissions_created_after_it():
+    from sme_gend.config.auth_permissions import PERMISSIONS_ADDED_AFTER_SAVED_ROLES
+    perms = [p for p in operateur_role_permissions() if p not in PERMISSIONS_ADDED_AFTER_SAVED_ROLES]
+    cfg = AuthConfig()
+    cfg.roles = [AuthRole(id=ROLE_OPERATEUR, name="Op", permissions=perms)]   # rôle enregistré avant
+    assert reconcile_system_roles(cfg.roles)
+    op = cfg.role_by_id(ROLE_OPERATEUR)
+    assert "situation.mise_route" in op.permissions and "publications.view" in op.permissions
+    assert set(op.known_permissions) == set(all_permission_ids())
+
+
+def test_permission_removed_by_admin_after_review_is_not_regranted():
+    perms = [p for p in operateur_role_permissions() if p != "situation.mise_route"]
+    cfg = AuthConfig()
+    cfg.roles = [AuthRole(id=ROLE_OPERATEUR, name="Op", permissions=perms,
+                          known_permissions=list(all_permission_ids()))]
+    reconcile_system_roles(cfg.roles)
+    assert "situation.mise_route" not in cfg.role_by_id(ROLE_OPERATEUR).permissions
+
+
+def test_new_catalogue_permission_is_granted_to_reviewed_role(monkeypatch):
+    import sme_gend.config.auth_permissions as ap
+    known = list(all_permission_ids())
+    extra = ap.PermissionDef("situation.nouveau_module", "Nouveau module", "Suivi", "")
+    monkeypatch.setattr(ap, "default_permission_catalog",
+                        lambda original=ap.default_permission_catalog: (*original(), extra))
+    cfg = AuthConfig()
+    cfg.roles = [AuthRole(id=ROLE_OPERATEUR, name="Op", permissions=list(operateur_role_permissions()[:-1]),
+                          known_permissions=known)]
+    reconcile_system_roles(cfg.roles)
+    assert "situation.nouveau_module" in cfg.role_by_id(ROLE_OPERATEUR).permissions
+
+
+def test_known_permissions_survive_save_round_trip():
+    role = AuthRole(id=ROLE_OPERATEUR, name="Op", permissions=["effectifs.liste"], known_permissions=["a", "b"])
+    assert AuthRole.from_dict(role.to_dict()).known_permissions == ["a", "b"]
+    assert AuthRole.from_dict({"id": "x", "name": "X"}).known_permissions is None

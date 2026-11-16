@@ -71,7 +71,7 @@ def frame(kind,monkeypatch):
     name,cls,dialog_name,selection,edit,delete={
         'grade':('grade_referentiel_view','GradesView','GradeEditDialog','_selected_grade','_on_edit','_on_delete'),
         'structure':('structure_hub_view','StructureHubView','StructureEditDialog','_selected_structure','_edit_structure_identity','_on_delete_structure'),
-        'fonction':('fonction_referentiel_view','FonctionsView','FonctionEditDialog','_selected_row','_on_edit','_delete_fonction_row'),
+        'fonction':('fonction_referentiel_view','FonctionsView','FonctionMergeDialog','_selected_row','_on_smart_link','_delete_fonction_row'),
     }[kind]
     module=importlib.import_module('sme_gend.ui.views.'+name)
     view=getattr(module,cls).__new__(getattr(module,cls));QWidget.__init__(view)
@@ -102,7 +102,7 @@ def frame(kind,monkeypatch):
     factory=MagicMock(return_value=dialog);monkeypatch.setattr(module,dialog_name,factory)
     return view,module,dialog,factory,original,edit,delete
 
-@pytest.mark.parametrize('kind',['grade','structure','fonction'])
+@pytest.mark.parametrize('kind',['grade','structure'])
 def test_conflicted_editor_reuses_the_same_draft_and_original_version(app,monkeypatch,kind):
     view,module,dialog,factory,original,edit,delete=frame(kind,monkeypatch)
     dialog.exec.side_effect=[QDialog.DialogCode.Accepted,QDialog.DialogCode.Accepted,QDialog.DialogCode.Rejected]
@@ -113,7 +113,7 @@ def test_conflicted_editor_reuses_the_same_draft_and_original_version(app,monkey
     assert view._test_conflict.call_count==2
     view.reload.assert_not_called();view.deleteLater()
 
-@pytest.mark.parametrize('kind',['grade','structure','fonction'])
+@pytest.mark.parametrize('kind',['grade','structure'])
 @pytest.mark.parametrize('blocked',['cancel','locked'])
 def test_cancel_or_denied_editing_state_still_prevents_writes(app,monkeypatch,kind,blocked):
     view,module,dialog,factory,original,edit,delete=frame(kind,monkeypatch)

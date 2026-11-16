@@ -150,6 +150,7 @@ def test_catalogue_workers_cache_images_preserve_selection_and_render(qt, monkey
         return value
     service = SimpleNamespace(settings=object(), grades=lambda: read(grades),
         grade_usage_counts=lambda: read({'G1': 3, 'G2': 4}),
+        grade_month_counts=lambda: read({'G1': 2}),
         padmins=lambda: read(positions), padmin_usage_counts=lambda: read({'Mission': 2}))
     image = QImage(24, 24, QImage.Format.Format_ARGB32)
     image.fill(QColor('blue'))
@@ -172,6 +173,10 @@ def test_catalogue_workers_cache_images_preserve_selection_and_render(qt, monkey
     _wait(grade)
     _wait(position)
     assert grade._selected_grade().code == 'G2'
+    # Effectif du mois consulté (le champ Access « Effectif » n'est plus affiché dans la grille).
+    assert grade._model.headerData(4, Qt.Orientation.Horizontal) == 'Effectif du mois'
+    assert [grade._model.data(grade._model.index(r, 4)) for r in (0, 1)] == ['2', '0']
+    assert grade._count_lbl.text().endswith('2 agent(s) dans le mois consulté')
     assert position._current().libelle == 'Service spécial'
     monkeypatch.setattr(gu, 'grade_insignia_path', lambda *a: pytest.fail('No file IO while painting'))
     assert grade._model.data(grade._model.index(0, 0), Qt.ItemDataRole.DecorationRole) is not None

@@ -35,6 +35,7 @@ ACTION_LABELS_FR: dict[str, str] = {
         for family,label in (("mission","Mission"),("stage","Stage"),("malade","Maladie"),("desertion","Désertion"),("conge","Congé"),("distinction","Distinction"))
         for operation,verb in (("add","ajout"),("update","modification"),("delete","suppression"))},
     ACTION_PERSONNEL_SENSITIVE: "Fiche — champs sensibles modifiés",
+    "dated_history_projection": "Correction datée de situation",
     ACTION_PERSONNEL_AGE_UPDATE: "Fiche — date de naissance / âge modifié(e)",
     ACTION_DOSSIER_DIPLOME_ADD: "Diplôme — ajout",
     ACTION_DOSSIER_DIPLOME_UPDATE: "Diplôme — modification",
@@ -244,8 +245,9 @@ def search_sensitive_audit(query: SensitiveAuditQuery, *, settings=None) -> list
     if not session_can_view_sensitive_audit():
         raise PermissionError("Accès refusé au journal des données sensibles.")
     query = validate_sensitive_audit_query(query)
+    settings = settings if settings is not None else get_settings()
     try:
-        return AppConfigRepository(settings if settings is not None else get_settings()).search_audit_journal(
+        entries = AppConfigRepository(settings).search_audit_journal(
             module=SENSITIVE_AUDIT_MODULE, action=query.action or None,
             actor=query.actor or None, personnel_id=query.personnel_id or None,
             sme_mois=query.sme_mois or None, date_from=query.date_from, date_to=query.date_to,
@@ -255,6 +257,47 @@ def search_sensitive_audit(query: SensitiveAuditQuery, *, settings=None) -> list
     except Exception as exc:
         # Local mirrors may belong to an older database; do not misrepresent them as central results.
         raise RuntimeError("Lecture du journal central impossible. Vérifiez la connexion MySQL puis réessayez.") from exc
+    fill_missing_agent_names(entries, settings)
+    return entries
+
+
+def fill_missing_agent_names(entries: list[dict[str, Any]], settings) -> None:
+    """Complète ``personnel_nom`` (affichage) pour les entrées qui ne l'ont pas enregistré.
+
+    Lecture seule, une requête pour toute la page ; en cas d'échec, l'affichage reste
+    celui du numéro seul.
+    """
+    missing = sorted({str(e.get("personnel_id") or "").strip() for e in entries
+                      if not e.get("personnel_nom") and not entry_payload(e).get("personnel_nom")
+                      and str(e.get("personnel_id") or "").strip()})
+    if not missing:
+        return
+    try:
+        from sme_gend.repositories.mysql_connection import MySQLConnection
+
+        names: dict[str, str] = {}
+        with MySQLConnection(settings).connect(read_only=True) as conn, conn.cursor() as cur:
+            for start in range(0, len(missing), 500):
+                chunk = missing[start:start + 500]
+                marks = ",".join(["%s"] * len(chunk))
+                cur.execute(f"SELECT legacy_access_id, noms FROM agent WHERE legacy_access_id IN ({marks})", tuple(chunk))
+                names.update({str(k): str(v) for k, v in cur.fetchall() if v})
+                cur.execute(
+                    f"SELECT al.alias_legacy_id, a.noms FROM agent_identity_alias al "
+                    f"JOIN agent a ON a.id = al.canonical_agent_id WHERE al.alias_legacy_id IN ({marks})",
+                    tuple(chunk),
+                )
+                for k, v in cur.fetchall():
+                    if v:
+                        names.setdefault(str(k), str(v))
+    except Exception:
+        logging.getLogger(__name__).debug("Noms d'agents indisponibles pour le journal.", exc_info=True)
+        return
+    for entry in entries:
+        if not entry.get("personnel_nom"):
+            name = entry_payload(entry).get("personnel_nom") or names.get(str(entry.get("personnel_id") or "").strip())
+            if name:
+                entry["personnel_nom"] = name
 
 
 def entry_payload(entry: dict[str, Any]) -> dict[str, Any]:
@@ -307,6 +350,11 @@ def format_action_label(action: str) -> str:
 
 
 def format_entry_detail(entry: dict[str, Any]) -> str:
+    from sme_gend.services.audit_readable import readable_detail
+
+    text = readable_detail(entry, entry_payload(entry))
+    if text != "—":
+        return text
     detail = str(entry.get("detail") or "").strip()
     if detail:
         return detail

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.detaches_file_config import DetachesStructureEntry
 
 from sme_gend.config.settings import Settings, user_paths_config_file_hint
@@ -488,7 +489,7 @@ class DetachesView(QWidget):
         le_t3 = QLineEdit()
         le_t3.setPlaceholderText("Titre ligne 3 (optionnel)")
         form = QFormLayout()
-        form.addRow("Sigle (subdivision arme) :", le_sigle)
+        form.addRow("Sigle (subdivision arme) * :", le_sigle)
         form.addRow("Titre 1 :", le_t1)
         form.addRow("Titre 2 :", le_t2)
         form.addRow("Titre 3 :", le_t3)
@@ -499,6 +500,7 @@ class DetachesView(QWidget):
         bb.rejected.connect(dlg.reject)
         v = QVBoxLayout(dlg)
         v.addLayout(form)
+        v.addWidget(required_fields_note())
         v.addWidget(bb)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return

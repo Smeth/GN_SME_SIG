@@ -46,3 +46,6 @@ CREATE TABLE IF NOT EXISTS agent_distinction (
     OR (ref_medaille_id IS NULL AND ref_decoration_id IS NOT NULL)
   )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Grade ou classe dans la distinction (Chevalier, Officier… ; Or, Argent, Bronze).
+ALTER TABLE agent_distinction ADD COLUMN grade_distinction VARCHAR(64) DEFAULT NULL AFTER ref_decoration_id;

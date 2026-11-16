@@ -2,7 +2,7 @@
 
 Même fonctionnement que les modules Missions, Désertions, Malades & Punis : période
 consultée, recherche, filtre structure, fiche à droite, retour à « Présent » des lignes
-cochées et export Excel. La fiche (destination, date, référence, observation) est portée
+cochées et export Excel. La fiche (OBS, comme Access TabMiseRoute) est portée
 par la ligne carrière du mois ; l'observation est reprise d'Access (TabMiseRoute.OBS).
 """
 
@@ -47,14 +47,12 @@ from sme_gend.ui.bg_task import run_in_background
 from sme_gend.ui.confirm_dialogs import confirm_overwrite_file, confirm_yes_no
 from sme_gend.ui.grade_sort_table_item import GradeSortTableWidgetItem, grade_sort_helper_from_settings
 from sme_gend.ui.view_lifecycle import ViewDataState
-from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
 _MOIS_FR = (
     "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
     "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
 )
-HEADERS = ("✓", "Nom", "Grade", "Structure", "Padmin", "Destination",
-           "Date mise en route", "Référence", "Observation", "Id liste")
+HEADERS = ("✓", "Nom", "Grade", "Structure", "Padmin", "OBS", "Id liste")
 COL_ID = HEADERS.index("Id liste")
 
 
@@ -145,7 +143,7 @@ class MiseRouteView(QWidget):
         ab.setContentsMargins(8, 6, 8, 6)
         self._search = QLineEdit()
         self._search.setObjectName("gainPerteSearch")
-        self._search.setPlaceholderText("Nom, grade, structure, destination, référence…")
+        self._search.setPlaceholderText("Nom, grade, structure, matricule, OBS…")
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._apply_filters)
         self._filter_structure = QComboBox()
@@ -180,7 +178,7 @@ class MiseRouteView(QWidget):
         hh = self._tbl.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(HEADERS.index("Observation"), QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(HEADERS.index("OBS"), QHeaderView.ResizeMode.Stretch)
         self._tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._tbl.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._tbl.setAlternatingRowColors(True)
@@ -225,22 +223,13 @@ class MiseRouteView(QWidget):
         fields.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         fields.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         fields.setVerticalSpacing(8)
-        self._f_destination = QLineEdit()
-        self._f_destination.setMaxLength(256)
-        self._f_destination.setPlaceholderText("Unité / lieu de destination")
-        self._f_date = FrenchDateEdit(optional=True)
-        self._f_date.setToolTip("Date de mise en route (facultative)")
-        self._f_reference = QLineEdit()
-        self._f_reference.setMaxLength(256)
-        self._f_reference.setPlaceholderText("Décision, note de service… (facultatif)")
+        # Fiche = Access TabMiseRoute : OBS seulement.
         self._f_obs = QTextEdit()
         self._f_obs.setAcceptRichText(False)
         self._f_obs.setMinimumHeight(80)
         self._f_obs.setMaximumHeight(130)
-        fields.addRow("Destination :", self._f_destination)
-        fields.addRow("Date de mise en route :", self._f_date)
-        fields.addRow("Référence :", self._f_reference)
-        fields.addRow("Observation :", self._f_obs)
+        self._f_obs.setPlaceholderText("Destination, date, référence, instructions…")
+        fields.addRow("OBS :", self._f_obs)
         box.addLayout(fields)
         self._btn_save = QPushButton("Enregistrer la fiche")
         self._btn_save.setObjectName("gainPerteBtnPrimary")
@@ -424,7 +413,7 @@ class MiseRouteView(QWidget):
         def matches(r: ListeGeneraleRow) -> bool:
             d = self._detail(r)
             text = " ".join(str(v or "") for v in (r.noms, r.grade, r.structure, r.matricule_militaire,
-                                                   d.destination, d.reference, d.observation)).casefold()
+                                                   d.observation)).casefold()
             return all(w in text for w in words)
 
         self._rows = [r for r in self._rows_all
@@ -447,9 +436,7 @@ class MiseRouteView(QWidget):
             chk.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable)
             chk.setCheckState(Qt.CheckState.Checked if rid in self._checked else Qt.CheckState.Unchecked)
             self._tbl.setItem(i, 0, chk)
-            values = (r.noms, r.grade, r.structure, r.position_admin, d.destination,
-                      d.date_mise_route.strftime("%d/%m/%Y") if d.date_mise_route else "",
-                      d.reference, d.observation, rid)
+            values = (r.noms, r.grade, r.structure, r.position_admin, d.observation, rid)
             for col, text in enumerate(values, start=1):
                 text = str(text or "")
                 cell = GradeSortTableWidgetItem(text, gh) if col == 2 else QTableWidgetItem(text)
@@ -501,9 +488,6 @@ class MiseRouteView(QWidget):
             self._lbl_agent.setText(f"{n} lignes sélectionnées" if n > 1 else "Aucune ligne sélectionnée")
             for label in (self._lbl_grade, self._lbl_structure):
                 label.setText("—")
-            self._f_destination.clear()
-            self._f_date.set_empty()
-            self._f_reference.clear()
             self._f_obs.clear()
             self._btn_save.setEnabled(False)
             return
@@ -511,12 +495,6 @@ class MiseRouteView(QWidget):
         self._lbl_agent.setText(row.noms or row.id or "—")
         self._lbl_grade.setText(self._ensure_grade_sort().display_label(row.grade) or "—")
         self._lbl_structure.setText(row.structure or "—")
-        self._f_destination.setText(d.destination or "")
-        if d.date_mise_route:
-            self._f_date.set_from_text(d.date_mise_route.strftime("%d/%m/%Y"))
-        else:
-            self._f_date.set_empty()
-        self._f_reference.setText(d.reference or "")
         self._f_obs.setPlainText(d.observation or "")
         self._btn_save.setEnabled(self._can_edit)
 
@@ -555,17 +533,8 @@ class MiseRouteView(QWidget):
         if row is None or not row.id:
             QMessageBox.information(self, "Instance de mise en route", "Sélectionnez une seule ligne.")
             return
-        from sme_gend.ui.conge_edit_dialog import optional_date
-
-        try:
-            day = optional_date(self._f_date, "mise en route")
-        except ValueError as exc:
-            QMessageBox.warning(self, "Instance de mise en route", str(exc))
-            return
         before = self._detail(row)
-        after = MiseRouteDetail(self._f_destination.text().strip() or None, day,
-                                self._f_reference.text().strip() or None,
-                                self._f_obs.toPlainText().strip() or None)
+        after = MiseRouteDetail(self._f_obs.toPlainText().strip() or None)
         if after == before:
             QMessageBox.information(self, "Instance de mise en route", "Aucune modification à enregistrer.")
             return

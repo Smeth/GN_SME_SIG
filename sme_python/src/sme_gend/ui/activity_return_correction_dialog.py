@@ -1,6 +1,7 @@
 """A compact administrative return correction, separate from ordinary editing."""
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QInputDialog,
     QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QVBoxLayout)
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
 
@@ -35,6 +36,7 @@ class ActivityReturnCorrectionDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(intro)
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         layout.addWidget(consequence)
         layout.addWidget(buttons)
 

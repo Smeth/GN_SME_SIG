@@ -13,8 +13,10 @@ def reset_local_paths(settings, *, keep_document_history):
     roots = [(sme_archives_dir(), ('sme_bundle_*.mdb', 'sme_bundle_*.accdb', 'liste_present_layout_*.json'))]
     if not keep_document_history:
         roots.append((sme_archives_dir()/'publications_sme', ('**/*',)))
+    # Les photos des agents sont des données d'exploitation ; les insignes de grade sont des
+    # images de référence (référentiel Grades) : une réinitialisation ne les efface pas.
     for root in _collect_personnel_media_roots(settings):
-        roots.extend((root / sub, ('**/*',)) for sub in ('photos', 'grades'))
+        roots.append((root / 'photos', ('**/*',)))
     paths = set()
     for root, patterns in roots:
         root = Path(root).resolve()

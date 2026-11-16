@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.agent_dossier import AgentAffectationRow
 from sme_gend.services.referentiel_service import ReferentielService
 from sme_gend.services.structure_label_format import format_structure_display
@@ -72,6 +73,7 @@ class AffectationEditDialog(QDialog):
 
         lay = QVBoxLayout(self)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
     def _fill_structure_combo(self, current_code: str | None) -> None:

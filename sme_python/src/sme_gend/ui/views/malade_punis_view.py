@@ -62,9 +62,9 @@ _MOIS_FR = (
 
 _PUNIS_HEADERS = (
     "✓", "Nom", "Grade", "Structure", "Padmin actuel",
-    "Lieu de détention", "Peine", "Motif", "Id liste",
+    "LieuDeten", "Peine", "motif", "Id liste",
 )
-_PUNIS_COL_MOTIF = _PUNIS_HEADERS.index("Motif")
+_PUNIS_COL_MOTIF = _PUNIS_HEADERS.index("motif")
 _PUNIS_COL_ID = _PUNIS_HEADERS.index("Id liste")
 
 
@@ -302,9 +302,9 @@ class MaladePunisView(QWidget):
                 "Nom",
                 "Grade",
                 "Structure",
-                "Date constat",
+                "DateConstat",
                 "Pathologie",
-                "Obs.",
+                "Obs",
                 "Padmin",
             ]
         )
@@ -344,14 +344,14 @@ class MaladePunisView(QWidget):
         fl.addRow("Grade :", self._lbl_malade_grade)
         fl.addRow("Structure :", self._lbl_malade_structure)
         self._m_date = FrenchDateEdit()
-        self._m_date.setToolTip("Date du constat (jj/mm/aaaa)")
+        self._m_date.setToolTip("Date du constat (jj/mm/aaaa) — facultative")
         self._m_path = QLineEdit()
         self._m_path.setPlaceholderText("Pathologie")
         self._m_obs = QLineEdit()
         self._m_obs.setPlaceholderText("Observations")
-        fl.addRow("Date constat :", self._m_date)
+        fl.addRow("DateConstat :", self._m_date)
         fl.addRow("Pathologie :", self._m_path)
-        fl.addRow("Observations :", self._m_obs)
+        fl.addRow("Obs :", self._m_obs)
         self._btn_m_save = QPushButton("Enregistrer la fiche")
         self._btn_m_save.setObjectName("gainPerteBtnPrimary")
         self._btn_m_save.setToolTip("Enregistre la fiche maladie de la ligne sélectionnée.")
@@ -507,9 +507,9 @@ class MaladePunisView(QWidget):
         self._p_motif.setMinimumHeight(90)
         self._p_motif.setMaximumHeight(140)
         self._p_motif.setToolTip("Sert aussi de motif d'audit lors d'un changement de position.")
-        fields.addRow("Lieu de détention :", self._p_lieu)
+        fields.addRow("LieuDeten :", self._p_lieu)
         fields.addRow("Peine :", self._p_peine)
-        fields.addRow("Motif :", self._p_motif)
+        fields.addRow("motif :", self._p_motif)
         box.addLayout(fields)
 
         self._btn_p_save = QPushButton("Enregistrer la fiche")
@@ -1325,8 +1325,12 @@ class MaladePunisView(QWidget):
                 self, "Malades", "Identifiant de liaison vide — impossible d'enregistrer la fiche."
             )
             return
+        if not self._m_date.is_empty() and (not self._m_date.is_complete() or self._m_date.to_qdate() is None):
+            QMessageBox.warning(self, "Malades", "Date de constat incomplète : saisissez jj/mm/aaaa ou laissez-la vide.")
+            self._m_date.setFocus()
+            return
         detail = MaladeDetail(
-            date_constat=self._m_date.text_for_validation().strip() or None,
+            date_constat=None if self._m_date.is_empty() else (self._m_date.text_for_validation().strip() or None),
             pathologie=self._m_path.text().strip() or None,
             obs=self._m_obs.text().strip() or None,
         )

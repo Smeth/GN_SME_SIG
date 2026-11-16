@@ -71,6 +71,7 @@ class PersonnelMergeDialog(QDialog):
         self.reason = QLineEdit()
         self.reason.setMaxLength(2000)
         self.reason.setPlaceholderText("Motif et références des vérifications effectuées (obligatoire)")
+        layout.addWidget(QLabel("Motif *"))
         layout.addWidget(self.reason)
         self.confirmed = QCheckBox("J’ai vérifié les pièces et les deux historiques : ces fiches désignent la même personne.")
         layout.addWidget(self.confirmed)

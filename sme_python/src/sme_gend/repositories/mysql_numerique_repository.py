@@ -69,15 +69,10 @@ def _punition_detail(lieu, motif, peine, obs):
 
 
 def _mise_route_detail(destination, day, reference, observation):
-    """Fiche mise en route normalisée : même forme en lecture, en écriture et en contrôle."""
-    from sme_gend.models.numerique_satellite import MiseRouteDetail
-    from sme_gend.services.access_date_parse import parse_access_date
+    """Fiche mise en route normalisée (OBS seul, comme Access) : même forme partout."""
+    from sme_gend.models.numerique_satellite import MiseRouteDetail, mise_route_obs
 
-    def short(value):
-        return " ".join(str(value or "").split())[:256] or None
-
-    return MiseRouteDetail(short(destination), parse_access_date(day) if day else None,
-                           short(reference), _str(observation))
+    return MiseRouteDetail(_str(mise_route_obs(observation, destination, day, reference)))
 
 
 def _is_saisie_manuelle(legacy: object) -> bool:
@@ -85,9 +80,36 @@ def _is_saisie_manuelle(legacy: object) -> bool:
     return SOURCE_SAISIE_MARK in (_str(legacy) or "")
 
 
-def _check_malade_dates(date_debut: date, date_fin: date | None) -> None:
-    if date_fin is not None and date_fin < date_debut:
+def _check_malade_dates(date_debut: date | None, date_fin: date | None) -> None:
+    if date_debut is not None and date_fin is not None and date_fin < date_debut:
         raise ValueError("La date de fin est antérieure à la date de début.")
+
+
+def ensure_malade_date_optional(settings) -> None:
+    """Rend ``agent_malade.date_debut`` facultative si le serveur l'impose encore.
+
+    Même ALTER idempotent que ``ensure_mysql_migrations`` ; exécuté hors transaction
+    (un ALTER valide implicitement la transaction en cours), une seule fois par serveur.
+    """
+    from sme_gend.repositories.mysql_connection import MySQLConnection
+
+    with MySQLConnection(settings).connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() "
+                "AND table_name='agent_malade' AND column_name='date_debut'"
+            )
+            row = cur.fetchone()
+            if not row or str(row[0]).upper() == "YES":
+                return
+            try:
+                cur.execute("ALTER TABLE agent_malade MODIFY date_debut DATE DEFAULT NULL")
+            except Exception as exc:
+                raise ValueError(
+                    "Le serveur exige encore une date de constat : le compte MySQL de "
+                    "l'application n'a pas pu rendre ce champ facultatif.\n\n"
+                    f"Détail : {exc}"
+                ) from exc
 
 
 class MySQLNumeriqueRepository(BaseMySQLRepository):
@@ -555,8 +577,10 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
         from sme_gend.services.access_date_parse import parse_access_date
 
         d0 = parse_access_date(detail.date_constat)
+        if d0 is None and (detail.date_constat or "").strip():
+            raise ValueError("La date de constat doit être au format jj/mm/aaaa (ou laissée vide).")
         if d0 is None:
-            raise ValueError("La date de constat est obligatoire et doit être valide.")
+            ensure_malade_date_optional(self._settings)
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT id FROM agent WHERE legacy_access_id = %s UNION ALL SELECT canonical_agent_id FROM agent_identity_alias WHERE alias_legacy_id=%s LIMIT 1", (kid, kid))
@@ -881,8 +905,7 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
         """Enregistre la fiche « Instance de mise en route » de la ligne carrière (un seul mois)."""
         from sme_gend.services.business_audit import record_business_action
 
-        after = _mise_route_detail(detail.destination, detail.date_mise_route, detail.reference,
-                                   detail.observation)
+        after = _mise_route_detail(None, None, None, detail.observation)
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -896,16 +919,16 @@ class MySQLNumeriqueRepository(BaseMySQLRepository):
                 before = _mise_route_detail(*row)
                 if expected is not UNSET and expected is not None and before != expected:
                     raise ValueError("Cette fiche a été modifiée sur un autre poste. Rechargez les données.")
+                # OBS seul (Access TabMiseRoute) : les anciens champs, repris dans OBS
+                # à la lecture, sont vidés à l'enregistrement.
                 cur.execute(
-                    "UPDATE carriere_situation SET mise_route_destination=%s, mise_route_date=%s, "
-                    "mise_route_reference=%s, mise_route_obs=%s WHERE id=%s",
-                    (after.destination, after.date_mise_route, after.reference, after.observation,
-                     int(carriere_id)),
+                    "UPDATE carriere_situation SET mise_route_destination=NULL, mise_route_date=NULL, "
+                    "mise_route_reference=NULL, mise_route_obs=%s WHERE id=%s",
+                    (after.observation, int(carriere_id)),
                 )
         if before != after:
             def as_dict(d):
-                return dict(destination=d.destination, reference=d.reference, observation=d.observation,
-                            date_mise_route=d.date_mise_route.isoformat() if d.date_mise_route else None)
+                return dict(observation=d.observation)
             record_business_action(
                 self._settings, action="mise_route_update", module="personnel",
                 entity_id=str(carriere_id), before=as_dict(before), after=as_dict(after),

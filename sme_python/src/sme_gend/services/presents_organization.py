@@ -3,7 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 from sme_gend.repositories.reference_collection_guard import fingerprint
-from sme_gend.services.liste_present_rg_template import is_rg_compagnie
+from sme_gend.services.liste_present_rg_template import is_company_member, is_rg_compagnie
 
 
 @dataclass
@@ -52,8 +52,8 @@ class OrganizationDraft:
             code = self.structures[structure_id][0]
             if not code.startswith('RG-') or not is_rg_compagnie(company.label):
                 raise ValueError('La cible doit être une compagnie territoriale d’une région.')
-            if not source.label.upper().startswith('BRIGADE'):
-                raise ValueError('Seule une brigade peut être rattachée à une compagnie.')
+            if not is_company_member(source.label):
+                raise ValueError('Seule une brigade ou un peloton (PSIG) peut être rattaché à une compagnie.')
             if any(unit.parent == source.id for unit in self.units.values()):
                 raise ValueError('Une unité avec des enfants ne peut pas être rattachée comme brigade.')
         moving = [source] + [unit for unit in self.units.values() if unit.parent == source.id]
@@ -102,7 +102,7 @@ class OrganizationDraft:
                 if (parent is None or parent.id == uid or parent.parent is not None
                     or parent.structure_id != unit.structure_id
                     or not self.structures[unit.structure_id][0].startswith('RG-')
-                    or not is_rg_compagnie(parent.label) or not unit.label.upper().startswith('BRIGADE')):
+                    or not is_rg_compagnie(parent.label) or not is_company_member(unit.label)):
                     raise ValueError('Rattachement brigade–compagnie invalide.')
 
     def summary(self, original):

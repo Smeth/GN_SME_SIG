@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.config.settings import Settings
 from sme_gend.config.sme_context import load_sme_context
 from sme_gend.models.liste_generale import ListeGeneraleRow
@@ -208,9 +209,9 @@ class MissionsView(QWidget):
                 "Grade",
                 "Structure",
                 "Nature",
-                "Lieu",
-                "Réf.",
-                "Date départ",
+                "LieuMission",
+                "Refnds",
+                "DateDepart",
                 "Padmin",
             ]
         )
@@ -250,9 +251,10 @@ class MissionsView(QWidget):
         self._f_ref = QLineEdit()
         self._f_date = FrenchDateEdit()
         fl.addRow("Nature * :", self._f_nature)
-        fl.addRow("Lieu :", self._f_lieu)
-        fl.addRow("Réf/note :", self._f_ref)
-        fl.addRow("Date départ :", self._f_date)
+        fl.addRow("LieuMission :", self._f_lieu)
+        fl.addRow("Refnds :", self._f_ref)
+        fl.addRow("DateDepart :", self._f_date)
+        fl.addRow(required_fields_note())
         self._btn_save = QPushButton("Enregistrer la fiche")
         self._btn_save.setObjectName("gainPerteBtnPrimary")
         self._btn_save.setToolTip("Enregistre la fiche de la ligne sélectionnée.")

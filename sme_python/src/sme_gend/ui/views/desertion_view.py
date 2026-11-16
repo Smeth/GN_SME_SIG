@@ -142,8 +142,14 @@ class DesertionView(QWidget):
 
         action_bar = QFrame()
         action_bar.setObjectName("gainPerteToolbar")
-        ab = QHBoxLayout(action_bar)
-        ab.setContentsMargins(8, 6, 8, 6)
+        # Deux lignes (filtres, puis actions) : tient dans un écran de 1100 px.
+        bar = QVBoxLayout(action_bar)
+        bar.setContentsMargins(8, 6, 8, 6)
+        bar.setSpacing(6)
+        ab = QHBoxLayout()
+        actions = QHBoxLayout()
+        bar.addLayout(ab)
+        bar.addLayout(actions)
         self._search = QLineEdit()
         self._search.setObjectName("gainPerteSearch")
         self._search.setPlaceholderText("Nom, grade, structure, date désertion…")
@@ -179,11 +185,10 @@ class DesertionView(QWidget):
         ab.addWidget(self._filter_structure)
         ab.addWidget(self._chk_history)
         ab.addWidget(self._lbl_checked)
-        ab.addWidget(self._btn_select_all)
-        ab.addWidget(self._btn_reset)
-        ab.addWidget(self._btn_del)
-        ab.addWidget(self._btn_refresh)
-        ab.addWidget(self._btn_export)
+        for button in (self._btn_select_all, self._btn_reset, self._btn_del,
+                       self._btn_refresh, self._btn_export):
+            actions.addWidget(button)
+        actions.addStretch(1)
         root.addWidget(action_bar)
 
         split = QSplitter(Qt.Orientation.Horizontal)

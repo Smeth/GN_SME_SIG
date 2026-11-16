@@ -6,7 +6,7 @@ import logging
 from dataclasses import replace
 from datetime import datetime
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QFont, QGuiApplication, QShowEvent
 from PySide6.QtWidgets import (
     QComboBox,
@@ -73,6 +73,19 @@ def _parse_int_opt(s: str) -> int | None:
     return int(s)
 
 
+def _structure_id(settings, code: str) -> int | None:
+    from sme_gend.repositories.mysql_connection import MySQLConnection
+
+    with MySQLConnection(settings).connect(read_only=True) as conn, conn.cursor() as cur:
+        cur.execute("SELECT id FROM ref_structure WHERE code=%s", (code,))
+        row = cur.fetchone()
+    return int(row[0]) if row else None
+
+
+# Entrée « + Créer une nouvelle fonction… » de la liste des fonctions (jamais enregistrée).
+_NEW_FONCTION = "\x00nouvelle_fonction"
+
+
 def _fill_combo(combo: QComboBox, items: list[str], current: str | None) -> None:
     combo.clear()
     combo.addItem("")
@@ -119,6 +132,11 @@ class PersonnelEditDialog(QDialog):
         self._original = row
         self._result: ListeGeneraleRow | None = None
         self._pending_position_write = None
+        # Informations complémentaires saisies dès le choix de la position :
+        # (position pour laquelle elles ont été saisies, écriture différée ou None).
+        self._position_prepared: tuple[str, object] | None = None
+        self._padmin_previous = ""
+        self._padmin_keyboard_browse = False
         self._ref = referentiel
         self._settings = settings
 
@@ -177,8 +195,27 @@ class PersonnelEditDialog(QDialog):
         _fill_combo(self._grade, grades, row.grade)
         self._date_grade = FrenchDateEdit()
         self._date_grade.set_from_datetime(row.date_grade)
-        self._date_service = QLineEdit(row.date_service or "")
-        self._date_service.setPlaceholderText("jj/mm/aaaa ou année")
+        self._date_grade.setToolTip(
+            "Obligatoire lorsque le grade est modifié (date de nomination au nouveau grade)."
+        )
+        import re as _re
+
+        self._date_service = FrenchDateEdit()
+        raw_service = (row.date_service or "").strip()
+        # Seules les valeurs qui sont bien des dates sont reprises : « 03/01/20007 »
+        # ne doit pas devenir 03/01/2000 sans que personne ne le voie.
+        if _re.fullmatch(r"\d{1,2}/+\d{1,2}/+\d{4}|\d{4}-\d{2}-\d{2}([ T].*)?", raw_service):
+            self._date_service.set_from_text(raw_service)
+        # Valeur en base illisible (ex. « 05//04/2001 ») : conservée tant qu'aucune
+        # nouvelle date n'est saisie, pour ne rien effacer à l'enregistrement.
+        self._date_service_unreadable = raw_service if raw_service and self._date_service.is_empty() else ""
+        self._date_service_touched = False
+        self._date_service.changed.connect(lambda: setattr(self, "_date_service_touched", True))
+        if self._date_service_unreadable:
+            self._date_service.setToolTip(
+                f"Valeur actuelle non reconnue : « {raw_service} ». Elle est conservée "
+                "tant que vous ne saisissez pas une nouvelle date."
+            )
         # Deux numéros distincts :
         #  * N° de décision d'ENGAGEMENT (Access « Ndecision », colonne de la liste générale) ;
         #  * N° de décret/arrêté du GRADE actuel (porté par la passation de grade du dossier).
@@ -265,24 +302,38 @@ class PersonnelEditDialog(QDialog):
         g_af = QGroupBox("Affectation")
         f_af = QFormLayout(g_af)
         f_af.addRow("Structure", self._structure)
-        f_af.addRow("Subdivision d'arme", self._sub_arme)
-        fonct_row = QHBoxLayout()
-        fonct_row.addWidget(self._fonction, stretch=1)
-        self._btn_fonction_new = QPushButton("+")
-        self._btn_fonction_new.setFixedWidth(32)
-        self._btn_fonction_new.setToolTip("Créer une nouvelle fonction dans le référentiel.")
-        self._btn_fonction_new.clicked.connect(self._on_new_fonction)
-        self._btn_fonction_ref = QPushButton("…")
-        self._btn_fonction_ref.setFixedWidth(32)
-        self._btn_fonction_ref.setToolTip(
-            "Modifier le libellé dans le référentiel et rattacher la fonction à la structure."
+        sub_row = QHBoxLayout()
+        sub_row.setContentsMargins(0, 0, 0, 0)
+        sub_row.addWidget(self._sub_arme, stretch=1)
+        self._btn_subdivision_new = QPushButton("Nouvelle…")
+        self._btn_subdivision_new.setToolTip(
+            "Créer une subdivision et la rattacher tout de suite à la structure choisie."
         )
-        self._btn_fonction_ref.clicked.connect(self._on_manage_fonction)
+        self._btn_subdivision_new.clicked.connect(self._on_new_subdivision)
+        sub_row.addWidget(self._btn_subdivision_new)
+        sub_wrap = QWidget()
+        sub_wrap.setLayout(sub_row)
+        f_af.addRow("Subdivision d'arme", sub_wrap)
+        fonct_row = QHBoxLayout()
+        fonct_row.setContentsMargins(0, 0, 0, 0)
+        fonct_row.addWidget(self._fonction, stretch=1)
+        self._btn_fonction_new = QPushButton("Nouvelle…")
+        self._btn_fonction_new.setToolTip(
+            "Créer une fonction et la rattacher tout de suite à la structure choisie."
+        )
+        self._btn_fonction_new.clicked.connect(self._on_new_fonction)
         fonct_row.addWidget(self._btn_fonction_new)
-        fonct_row.addWidget(self._btn_fonction_ref)
         fonct_wrap = QWidget()
         fonct_wrap.setLayout(fonct_row)
         f_af.addRow("Fonction", fonct_wrap)
+        # Un libellé long (« COMGEND — COMMANDEMENT DE LA GENDARMERIE ») ne doit pas élargir
+        # la fiche au point de cacher les boutons « + » et « … » : la liste ouverte reste lisible.
+        for combo in (self._structure, self._sub_arme, self._fonction):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(18)
+            combo.view().setMinimumWidth(420)
+        self._fonction_last_index = self._fonction.currentIndex()
+        self._fonction.activated.connect(self._on_fonction_activated)
 
         g_ad = QGroupBox("Statut & grade")
         f_ad = QFormLayout(g_ad)
@@ -290,6 +341,12 @@ class PersonnelEditDialog(QDialog):
         f_ad.addRow("Date de grade", self._date_grade)
         f_ad.addRow("N° décret/arrêté du grade", self._grade_decree)
         f_ad.addRow("Position administrative", self._padmin)
+        # Annonce les informations complémentaires demandées à l'enregistrement (Détaché, Mission…).
+        self._padmin_hint = QLabel()
+        self._padmin_hint.setObjectName("settingsPathsHint")
+        self._padmin_hint.setWordWrap(True)
+        self._padmin_hint.hide()
+        f_ad.addRow("", self._padmin_hint)
         f_ad.addRow("Date d'entrée en service", self._date_service)
         f_ad.addRow("N° décision d'engagement", self._ndecision)
         f_ad.addRow("Matricule militaire", self._mat_mil)
@@ -314,13 +371,21 @@ class PersonnelEditDialog(QDialog):
         grid.addWidget(g_obs, 2, 1)
 
         self._padmin.currentTextChanged.connect(self._refresh_situation_en_cours)
+        self._padmin.currentTextChanged.connect(self._refresh_padmin_hint)
+        # Choix dans la liste (clic ou Entrée) : la fenêtre des informations
+        # complémentaires s'ouvre tout de suite. Le défilement au clavier (flèches,
+        # liste fermée) ne l'ouvre pas : elle sera demandée à l'enregistrement.
+        self._padmin_previous = _combo_text(self._padmin)
+        self._padmin.activated.connect(self._on_padmin_chosen)
+        self._padmin.installEventFilter(self)
         self._structure.currentIndexChanged.connect(self._refresh_situation_en_cours)
         self._sub_arme.currentTextChanged.connect(self._refresh_situation_en_cours)
         self._refresh_situation_en_cours()
 
         hint = QLabel(
             "Dates : <b>jj/mm/aaaa</b> (chiffres ou calendrier). "
-            "Diplômes et passations de grade : fiche dossier."
+            "Diplômes et passations de grade : fiche dossier. "
+            "<b>*</b> : champ obligatoire."
         )
         hint.setObjectName("PersonnelEditHint")
         hint.setWordWrap(True)
@@ -341,7 +406,7 @@ class PersonnelEditDialog(QDialog):
             "adresse_residence": self._adresse_residence,
             "date_naissance": self._date_n.date_edit(),
             "date_grade": self._date_grade.date_edit(),
-            "date_service": self._date_service,
+            "date_service": self._date_service.date_edit(),
             "date_obtention": self._date_obt.date_edit(),
             "matricule_militaire": self._mat_mil,
             "matricule_solde": self._mat_sol,
@@ -382,6 +447,63 @@ class PersonnelEditDialog(QDialog):
             structure=self._structure_code() or None,
             subdivision_arme=_combo_text(self._sub_arme),
         )
+
+    def _date_service_value(self) -> str | None:
+        """jj/mm/aaaa ; valeur illisible d'origine gardée si le champ n'a pas été modifié."""
+        if self._date_service.is_empty():
+            if self._date_service_unreadable and not self._date_service_touched:
+                return self._date_service_unreadable
+            return None
+        return self._date_service.text_for_validation() or None
+
+    def _refresh_padmin_hint(self, *_args) -> None:
+        from sme_gend.services.padmin_satellite_apply import position_extra_fields_hint
+        current = _combo_text(self._padmin)
+        text = position_extra_fields_hint(self._original.position_admin, current)
+        if text and self._position_prepared is not None and self._position_prepared[0] == current:
+            text = ("✓ Informations complémentaires saisies : elles seront enregistrées avec la fiche. "
+                    "Pour les modifier, choisissez de nouveau la position dans la liste.")
+        self._padmin_hint.setText(text)
+        self._padmin_hint.setVisible(bool(text))
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        padmin = getattr(self, "_padmin", None)  # filtre appelé aussi pendant la construction
+        if padmin is not None and obj is padmin and event.type() == QEvent.Type.KeyPress and not padmin.view().isVisible():
+            if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                               Qt.Key.Key_Home, Qt.Key.Key_End):
+                self._padmin_keyboard_browse = True
+        return super().eventFilter(obj, event)
+
+    def _on_padmin_chosen(self, *_args) -> None:
+        """Ouvre la fenêtre des informations complémentaires dès le choix de la position."""
+        keyboard = self._padmin_keyboard_browse
+        self._padmin_keyboard_browse = False
+        current = _combo_text(self._padmin)
+        if keyboard or self._settings is None:
+            return
+        from sme_gend.services.padmin_satellite_apply import position_extra_fields_hint, prepare_position_change
+
+        if not position_extra_fields_hint(self._original.position_admin, current):
+            self._position_prepared = None
+            self._padmin_previous = current
+            self._refresh_padmin_hint()
+            return
+        prepared = prepare_position_change(
+            self, self._settings, self._original,
+            old_padmin=self._original.position_admin, new_padmin=current,
+        )
+        if prepared is False:
+            # Fenêtre annulée : la position revient à la valeur précédente.
+            if self._position_prepared is None or self._position_prepared[0] != current:
+                with QSignalBlocker(self._padmin):
+                    index = self._padmin.findText(self._padmin_previous)
+                    self._padmin.setCurrentIndex(index if index >= 0 else 0)
+                self._refresh_situation_en_cours()
+            self._refresh_padmin_hint()
+            return
+        self._position_prepared = (current, prepared if callable(prepared) else None)
+        self._padmin_previous = current
+        self._refresh_padmin_hint()
 
     def _refresh_situation_en_cours(self) -> None:
         from sme_gend.ui.personnel_situation_panel import situation_en_cours_card
@@ -432,7 +554,7 @@ class PersonnelEditDialog(QDialog):
                 "(permission « Modifier l'âge / date de naissance »)."
             )
         if not session_may_edit_career_fields():
-            self._date_service.setReadOnly(True)
+            self._date_service.setEnabled(False)
             self._date_grade.setEnabled(False)
             self._date_obt.setEnabled(False)
             self._ndecision.setReadOnly(True)
@@ -458,6 +580,8 @@ class PersonnelEditDialog(QDialog):
             text = self._fonction.currentText().strip()
             return text or None
         data = self._fonction.currentData()
+        if data == _NEW_FONCTION:
+            return None
         if isinstance(data, str) and data.strip():
             return data.strip()
         text = self._fonction.currentText().strip()
@@ -512,47 +636,83 @@ class PersonnelEditDialog(QDialog):
             return None
         return sc
 
+    def _on_fonction_activated(self, index: int) -> None:
+        if self._fonction.itemData(index) != _NEW_FONCTION:
+            self._fonction_last_index = index
+            return
+        # L'entrée de création n'est pas une fonction : on revient au choix précédent
+        # puis on ouvre la fenêtre de création (la nouvelle fonction sera sélectionnée).
+        with QSignalBlocker(self._fonction):
+            self._fonction.setCurrentIndex(max(0, min(self._fonction_last_index, self._fonction.count() - 1)))
+        QTimer.singleShot(0, self._on_new_fonction)
+
     def _on_new_fonction(self) -> None:
+        """Nom seul : la fonction est créée (ou retrouvée) et reliée à la structure, sans autre choix."""
         sc = self._fonction_structure_ok()
         if sc is None:
             return
-        from sme_gend.ui.fonction_smart_dialog import open_fonction_smart_dialog
+        from sme_gend.ui.simple_name_dialog import ask_new_name
 
-        st = self._structure_row()
-        saved = open_fonction_smart_dialog(
-            self,
-            self._ref,
-            libelle="",
-            structure_code=sc,
-            subdivision=self._subdivision_value(),
-            structure_designation=st.designation if st else None,
-            structure_famille=st.famille_unite if st else None,
+        try:
+            existing = [row.libelle for row in self._ref.fonctions_all()]
+        except Exception:
+            existing = []
+        name = ask_new_name(
+            self, "Nouvelle fonction",
+            f"Nom de la fonction. Elle sera reliée à la structure « {sc} ».",
+            placeholder="Ex. : CHEF DE SECTION COURRIER", suggestions=existing,
         )
-        if saved:
-            self._fill_fonction_combo(preferred=saved)
-
-    def _on_manage_fonction(self) -> None:
-        sc = self._fonction_structure_ok()
-        if sc is None:
+        if not name:
             return
-        from sme_gend.ui.fonction_smart_dialog import open_fonction_smart_dialog
+        from sme_gend.ui.reference_task import run_reference_task
 
-        cur = self._fonction_value() or self._fonction.currentText().strip()
-        if not cur:
-            QMessageBox.information(self, "Fonction", "Saisissez ou sélectionnez une fonction.")
+        try:
+            run_reference_task(self, "Fonction", lambda: self._ref.fonction_ensure_catalog_and_link(sc, name))
+        except Exception as exc:
+            QMessageBox.warning(self, "Fonction", f"Création impossible :\n{exc}")
             return
-        st = self._structure_row()
-        saved = open_fonction_smart_dialog(
-            self,
-            self._ref,
-            libelle=cur,
-            structure_code=sc,
-            subdivision=self._subdivision_value(),
-            structure_designation=st.designation if st else None,
-            structure_famille=st.famille_unite if st else None,
-        )
-        if saved:
-            self._fill_fonction_combo(preferred=saved)
+        canonical = next((x for x in existing if x.casefold() == name.casefold()), name)
+        self._fill_fonction_combo(preferred=canonical)
+
+    def _on_new_subdivision(self) -> None:
+        """Subdivision créée (ou reprise d'une autre structure) et rattachée à la structure choisie."""
+        code = self._structure_code()
+        if not code:
+            QMessageBox.information(self, "Subdivision", "Choisissez d'abord une structure.")
+            return
+        if self._settings is None:
+            return
+        from sme_gend.repositories.reference_write_guard import ReferenceConflictError
+        from sme_gend.services.structure_organigram_service import StructureOrganigramService
+        from sme_gend.ui.reference_task import run_reference_task
+        from sme_gend.ui.subdivision_create_dialog import SubdivisionCreateDialog
+
+        org = StructureOrganigramService(self._settings)
+        try:
+            snapshot = run_reference_task(self, "Subdivision", org.subdivision_editor_snapshot)
+            structure_id = run_reference_task(self, "Subdivision", lambda: _structure_id(self._settings, code))
+        except Exception as exc:
+            QMessageBox.warning(self, "Subdivision", str(exc))
+            return
+        if snapshot is None or structure_id is None:
+            QMessageBox.warning(self, "Subdivision", f"Structure « {code} » introuvable.")
+            return
+        dialog = SubdivisionCreateDialog(snapshot, self)
+        dialog.setWindowTitle(f"Nouvelle subdivision — {code}")
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        path, label = dialog.values()
+        try:
+            run_reference_task(self, "Subdivision", lambda: org.change_subdivision(
+                "create", structure_id, code, label=label, expected=snapshot, hierarchy_path=path))
+        except ReferenceConflictError:
+            QMessageBox.warning(self, "Subdivision", "Les subdivisions ont été modifiées sur un autre poste. Réessayez.")
+            return
+        except Exception as exc:
+            QMessageBox.warning(self, "Subdivision", str(exc))
+            return
+        self._fill_sub_arme_combo(preferred=label, allow_orphan_on_empty=True)
+        self._on_subdivision_changed(label)
 
     def _fonction_choice_libelles(self, structure_code: str | None) -> list[str]:
         from sme_gend.services.fonction_structure_choices import build_fonction_choice_libelles
@@ -609,13 +769,20 @@ class PersonnelEditDialog(QDialog):
             subdivision=self._subdivision_value(),
         )
         fill_fonction_combo(self._fonction, states, current=pref)
+        if code:
+            self._fonction.insertSeparator(self._fonction.count())
+            self._fonction.addItem("+ Créer une nouvelle fonction…", _NEW_FONCTION)
+            last = self._fonction.count() - 1
+            self._fonction.setItemData(last, "Créer une fonction dans le référentiel et la rattacher "
+                                             "à cette structure.", Qt.ItemDataRole.ToolTipRole)
+        self._fonction_last_index = self._fonction.currentIndex()
         taken = next((s for s in states if s.libelle == pref and not s.enabled), None)
         if taken:
             self._fonction.setToolTip(taken.tooltip)
             self._set_field_validation_state(self._fonction, invalid=True)
         elif orphan:
             self._fonction.setToolTip(
-                "Fonction hors liste proposée. Utilisez « … » pour rattacher ou choisissez "
+                "Fonction non reliée à cette structure. « Nouvelle… » avec ce nom la relie, ou choisissez "
                 "un poste qualifié (CHEF DE …)."
             )
             self._set_field_validation_state(self._fonction, invalid=True)
@@ -716,7 +883,7 @@ class PersonnelEditDialog(QDialog):
             noms=self._noms.text(),
             date_naissance_str=self._date_n.text_for_validation(),
             date_grade_str=self._date_grade.text_for_validation(),
-            date_service_str=self._date_service.text(),
+            date_service_str=self._date_service.text_for_validation(),
             date_obtention_str=self._date_obt.text_for_validation(),
             matricule_militaire=self._mat_mil.text(),
             matricule_solde=normalize_matricule_solde(self._mat_sol.text()) or "",
@@ -848,7 +1015,7 @@ class PersonnelEditDialog(QDialog):
             adresse_residence=self._adresse_residence.text().strip() or None,
             grade=_combo_text(self._grade),
             date_grade=dg,
-            date_service=self._date_service.text().strip() or None,
+            date_service=self._date_service_value(),
             ndecision=self._ndecision.text().strip() or None,
             matricule_militaire=self._mat_mil.text().strip() or None,
             matricule_solde=normalize_matricule_solde(self._mat_sol.text()),
@@ -862,7 +1029,10 @@ class PersonnelEditDialog(QDialog):
             ordre_tri=ot,
             presseance=pr,
         )
-        if self._settings is not None:
+        if self._position_prepared is not None and self._position_prepared[0] == new_padmin:
+            # Déjà saisies au choix de la position : rien n'est redemandé.
+            self._pending_position_write = self._position_prepared[1]
+        elif self._settings is not None:
             from sme_gend.services.padmin_satellite_apply import prepare_position_change
             prepared = prepare_position_change(
                 self, self._settings, self._result,

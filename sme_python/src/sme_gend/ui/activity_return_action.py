@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QInputDialog, QVBoxLayout, QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
 
@@ -31,6 +32,7 @@ class ActivityReturnDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(intro)
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         layout.addWidget(buttons)
 
     def _accept_date(self):

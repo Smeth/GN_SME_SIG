@@ -12,7 +12,7 @@ from openpyxl.styles import Font
 from sme_gend.models.liste_generale import ListeGeneraleRow
 from sme_gend.models.numerique_satellite import DeserteurDetail, MissionDetail
 from sme_gend.services.excel_style_helpers import write_literal_cell_value, writable_cell
-from sme_gend.services.grade_label_format import format_grade_display
+from sme_gend.services.grade_label_format import export_grade_rows, format_grade_display
 from sme_gend.services.malade_punis_export import _autosize
 
 
@@ -25,6 +25,7 @@ def export_missions_workbook(
     grades=None,
     settings=None,
 ) -> None:
+    grades = export_grade_rows(grades, settings)
     wb = Workbook()
     ws = wb.active
     ws.title = "Missions"
@@ -73,6 +74,7 @@ def export_desertions_workbook(
     grades=None,
     settings=None,
 ) -> None:
+    grades = export_grade_rows(grades, settings)
     wb = Workbook()
     ws = wb.active
     ws.title = "Désertions"

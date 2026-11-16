@@ -399,6 +399,23 @@ class MySQLOrganigramRepository(BaseMySQLRepository):
                             "GROUP BY g.id, g.code")
                 return {str(code): int(count) for code, count in cur.fetchall()}
 
+    def grade_month_counts(self) -> dict[str, int]:
+        """{code grade: agents du mois consulté} — même périmètre que la liste générale."""
+        with self._connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                scope, scope_p = self._scope(cursor=cur)
+                cur.execute(
+                    f"""
+                    SELECT g.code, COUNT(DISTINCT c.agent_id) FROM carriere_situation c
+                    JOIN ref_grade g ON g.id = c.grade_id OR (c.grade_id IS NULL AND
+                         (TRIM(c.grade_libelle) = g.code OR TRIM(c.grade_libelle) = g.libelle))
+                    WHERE {scope}
+                    GROUP BY g.code
+                    """,
+                    scope_p,
+                )
+                return {str(code): int(count) for code, count in cur.fetchall()}
+
     def count_grade_usage(self, code: str) -> ReferentielUsage:
         c = (code or "").strip()
         with self._connect(read_only=True) as conn:

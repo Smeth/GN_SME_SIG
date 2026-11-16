@@ -123,3 +123,42 @@ def test_prepared_editable_dialog_constructs_without_sql(monkeypatch, tmp_path):
     assert dialog._readonly_snapshot is None and dialog._ref is ref
     dialog.deleteLater()
     app.processEvents()
+
+
+def test_dossier_construction_never_shows_a_stray_window(monkeypatch, tmp_path):
+    """Aucun bouton ne doit s'afficher comme petite fenêtre isolée avant la fiche."""
+    from PySide6.QtCore import QEvent, QObject
+    from sme_gend.ui import personnel_dossier_dialog as ui
+    app = QApplication.instance() or QApplication([])
+    settings = Settings(database_path=Path('unused'))
+    monkeypatch.setattr('pymysql.connect', MagicMock(side_effect=AssertionError('SQL on GUI thread')))
+    monkeypatch.setattr(ui, 'AgentDossierEventsService', lambda _: SimpleNamespace())
+    monkeypatch.setattr(ui, 'AgentDossierService', lambda _: SimpleNamespace())
+    monkeypatch.setattr('sme_gend.services.auth_guard.session_has_admin_role', lambda: True)
+    snapshot = dict(career_snapshots=[], events={k: [] for k in ('missions','stages','malades','desertions','conges')},
+                    dossier={k: [] for k in ('list_diplomes','list_distinctions','list_passations','list_affectations')},
+                    grades=[], structures=[], media=dict(root=tmp_path, photo=None, grade=None),
+                    positions=[], timeline=[], situation=None, alerts=[])
+    stray = []
+
+    class Spy(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.Show and obj.isWidgetType() and obj.isWindow():
+                stray.append(type(obj).__name__)
+            return False
+
+    spy = Spy()
+    app.installEventFilter(spy)
+    try:
+        dialog = ui.PersonnelDossierDialog(None, _row(), SimpleNamespace(grades=lambda: [], structures=lambda: []),
+                                          SimpleNamespace(settings=settings), allow_edit=True,
+                                          initial_snapshot=snapshot)
+        app.processEvents()
+    finally:
+        app.removeEventFilter(spy)
+    assert stray == []
+    dialog._tabs.setCurrentIndex(1)                       # onglet « Dossier complet »
+    for button in (dialog._btn_edit, dialog._btn_photo, dialog._btn_dip_add, dialog._btn_dist_add):
+        assert button.isVisibleTo(dialog), button.text()   # visibles une fois la fiche affichée
+    dialog.deleteLater()
+    app.processEvents()

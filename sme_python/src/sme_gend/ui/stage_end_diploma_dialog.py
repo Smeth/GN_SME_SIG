@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.agent_dossier import (
     DIPLOME_CATEGORIES,
     DIPLOME_CIVIL,
@@ -52,6 +53,9 @@ class StageEndDiplomaDialog(QDialog):
 
         self._enable = QCheckBox("Ajouter un diplôme obtenu à la fin du stage")
         self._enable.setChecked(True)
+        self._enable.setToolTip(
+            "Si la case est cochée, la catégorie, le libellé et la date d'obtention sont obligatoires."
+        )
         self._reference = QLineEdit()
         self._end_date = FrenchDateEdit()
         if default_date_iso:
@@ -92,6 +96,7 @@ class StageEndDiplomaDialog(QDialog):
         lay.addLayout(reference_form)
         lay.addWidget(self._enable)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
     def _sync_enabled(self, on: bool) -> None:

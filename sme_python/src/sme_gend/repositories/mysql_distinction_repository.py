@@ -201,40 +201,74 @@ class MySQLDistinctionRepository(BaseMySQLRepository):
                 return int(row[0] or 0) if row else 0
 
     def seed_defaults_if_empty(self) -> None:
-        """Nomenclature minimale si les tables sont vides (saisie dossier possible)."""
-        med_seed = [
-            ("MM", "Médaille militaire", "Médaille militaire", "Médaille", 100),
-            ("CSM", "Croix du combattant", "Croix du combattant volontaire", "Médaille", 110),
-            ("ONM", "Médaille de la Gendarmerie", "Médaille de la Gendarmerie nationale", "Médaille", 120),
-        ]
-        dec_seed = [
-            ("LH", "Légion d'honneur", "Ordre national de la Légion d'honneur", "Ordre national", 10),
-            ("ONM_ORD", "Ordre national du Mérite", "Ordre national du Mérite", "Ordre national", 20),
-            ("MDN", "Médaille de la Défense", "Médaille de la Défense nationale", "Distinction", 30),
-        ]
+        """Nomenclature congolaise de départ (tables vides), et retrait de l'ancienne liste française.
+
+        L'ancienne version créait une liste française (Légion d'honneur…) : ces entrées
+        sont retirées seulement si aucun agent ne les porte. La liste congolaise n'est
+        insérée que si les deux tables sont alors vides : une entrée supprimée volontairement
+        par l'utilisateur n'est jamais recréée.
+        """
+        from sme_gend.services.distinction_nomenclature import (
+            CONGO_DECORATIONS, CONGO_MEDAILLES, LEGACY_FRENCH_SEED,
+        )
+
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM ref_medaille")
-                n_med = int((cur.fetchone() or (0,))[0])
-                if n_med == 0:
-                    for code, court, long_, cat, ordre in med_seed:
+                for table, column in (("ref_medaille", "ref_medaille_id"), ("ref_decoration", "ref_decoration_id")):
+                    for code, court in LEGACY_FRENCH_SEED[table]:
                         cur.execute(
-                            """
-                            INSERT INTO ref_medaille (
+                            f"DELETE r FROM {table} r WHERE r.code = %s AND r.libelle_court = %s "
+                            f"AND NOT EXISTS (SELECT 1 FROM agent_distinction d WHERE d.{column} = r.id)",
+                            (code, court),
+                        )
+                cur.execute("SELECT (SELECT COUNT(*) FROM ref_medaille) + (SELECT COUNT(*) FROM ref_decoration)")
+                if int((cur.fetchone() or (0,))[0]):
+                    return
+                for table, seed in (("ref_medaille", CONGO_MEDAILLES), ("ref_decoration", CONGO_DECORATIONS)):
+                    for code, court, long_, cat, ordre in seed:
+                        cur.execute(
+                            f"""
+                            INSERT INTO {table} (
                               code, libelle_court, libelle_long, categorie, ordre_preseance, actif
                             ) VALUES (%s, %s, %s, %s, %s, 1)
                             """,
                             (code, court, long_, cat, ordre),
                         )
-                cur.execute("SELECT COUNT(*) FROM ref_decoration")
-                n_dec = int((cur.fetchone() or (0,))[0])
-                if n_dec == 0:
-                    for code, court, long_, cat, ordre in dec_seed:
-                        cur.execute(
-                            """
-                            INSERT INTO ref_decoration (
-                              code, libelle_court, libelle_long, categorie, ordre_preseance, actif
-                            ) VALUES (%s, %s, %s, %s, %s, 1)
-                            """,
-                            (code, court, long_, cat, ordre),
-                        )
+
+    def attribution_counts(self) -> dict[tuple[str, int], int]:
+        """{(type, id référentiel): nombre d'attributions} ; type = medaille / decoration."""
+        if not self.table_ready():
+            return {}
+        with self._connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 'medaille', ref_medaille_id, COUNT(*) FROM agent_distinction "
+                    "WHERE ref_medaille_id IS NOT NULL GROUP BY ref_medaille_id "
+                    "UNION ALL SELECT 'decoration', ref_decoration_id, COUNT(*) FROM agent_distinction "
+                    "WHERE ref_decoration_id IS NOT NULL GROUP BY ref_decoration_id"
+                )
+                return {(str(k), int(i)): int(n) for k, i, n in cur.fetchall()}
+
+    def list_all_attributions(self) -> list[tuple]:
+        """Toutes les attributions : (id, N° agent, nom, type, id réf., libellé, grade/classe,
+        date d'attribution, n° arrêté, date arrêté, catégorie)."""
+        if not self.table_ready():
+            return []
+        with self._connect(read_only=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT d.id, a.legacy_access_id, a.noms,
+                           CASE WHEN d.ref_medaille_id IS NOT NULL THEN 'medaille' ELSE 'decoration' END,
+                           COALESCE(d.ref_medaille_id, d.ref_decoration_id),
+                           COALESCE(rm.libelle_court, rm.code, rd.libelle_court, rd.code, ''),
+                           d.grade_distinction, d.date_attribution, d.numero_arrete, d.date_arrete,
+                           COALESCE(rm.categorie, rd.categorie)
+                    FROM agent_distinction d
+                    JOIN agent a ON a.id = d.agent_id
+                    LEFT JOIN ref_medaille rm ON rm.id = d.ref_medaille_id
+                    LEFT JOIN ref_decoration rd ON rd.id = d.ref_decoration_id
+                    ORDER BY d.date_attribution IS NULL, d.date_attribution DESC, a.noms, d.id DESC
+                    """
+                )
+                return list(cur.fetchall())

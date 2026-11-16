@@ -289,6 +289,8 @@ def _ensure_mysql_migrations_unlocked(settings: Settings) -> None:
         "ALTER TABLE parcours_stage ADD COLUMN periode_access VARCHAR(256) DEFAULT NULL",
         # Dates de congé facultatives (congé connu sans dates : rattaché au mois SME).
         "ALTER TABLE agent_conge MODIFY date_debut DATE DEFAULT NULL",
+        # Fiche maladie : DateConstat facultative (tous les champs de la fiche le sont).
+        "ALTER TABLE agent_malade MODIFY date_debut DATE DEFAULT NULL",
         "ALTER TABLE parcours_stage ADD COLUMN session VARCHAR(256) DEFAULT NULL",
         """
         ALTER TABLE agent_diplome

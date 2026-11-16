@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.search_text import normalize_search_text
 
 from dataclasses import dataclass, replace
@@ -191,10 +192,11 @@ class _NewRoleDialog(QDialog):
         self._role_name.setPlaceholderText("Nom affiché")
         self._role_desc = QLineEdit()
         self._role_desc.setPlaceholderText("Description (optionnel)")
-        form.addRow("Identifiant :", self._role_id)
+        form.addRow("Identifiant * :", self._role_id)
         form.addRow("Nom :", self._role_name)
         form.addRow("Description :", self._role_desc)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -879,11 +881,12 @@ class UsersAuthView(QWidget):
 
         add_form = QFormLayout()
         add_form.setSpacing(10)
-        add_form.addRow("Identifiant :", self._new_user)
+        add_form.addRow("Identifiant * :", self._new_user)
         add_form.addRow("Nom affiché :", self._new_display)
         add_form.addRow("Rôle :", self._new_role)
-        add_form.addRow("Mot de passe :", self._new_pass)
-        add_form.addRow("Confirmation :", self._new_pass2)
+        add_form.addRow("Mot de passe * :", self._new_pass)
+        add_form.addRow("Confirmation * :", self._new_pass2)
+        add_form.addRow(required_fields_note())
 
         g_add = QGroupBox("Nouveau compte")
         g_add.setObjectName("settingsPathsGroup")

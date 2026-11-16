@@ -555,14 +555,10 @@ def _write_satellites(
             SELECT m.agent_id, a.legacy_access_id, m.date_debut, m.pathologie, m.observation
             FROM agent_malade m
             INNER JOIN agent a ON a.id = m.agent_id
-            INNER JOIN (
-              SELECT agent_id, MAX(date_debut) AS dmax
-              FROM agent_malade WHERE sme_periode_id = %s
-              GROUP BY agent_id
-            ) last ON last.agent_id = m.agent_id AND m.date_debut = last.dmax
             WHERE m.sme_periode_id = %s
+            ORDER BY m.agent_id, m.date_debut IS NULL, m.date_debut DESC, m.id DESC
             """,
-            (periode_id, periode_id),
+            (periode_id,),
         )
     else:
         mcur.execute(
@@ -573,13 +569,15 @@ def _write_satellites(
             """
         )
     n = 0
+    seen_malade: set[int] = set()
     for agent_id, legacy, d0, patho, obs in mcur.fetchall():
         kid = _access_id(int(agent_id), legacy)
-        if not kid or d0 is None:
-            continue
+        if not kid or (periode_id is not None and int(agent_id) in seen_malade):
+            continue  # une fiche par agent : la plus récente datée, sinon la dernière saisie
+        seen_malade.add(int(agent_id))
         cur.execute(
             "INSERT INTO TabMalade (ID, DateConstat, Pathologie, Obs) VALUES (?,?,?,?)",
-            (kid, _to_access_date(d0), patho, obs),
+            (kid, _to_access_date(d0) if d0 is not None else None, patho, obs),
         )
         n += 1
     counts["TabMalade"] = n

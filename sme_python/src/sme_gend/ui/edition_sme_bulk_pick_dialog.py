@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.config.settings import Settings
 from sme_gend.services.referentiel_service import ReferentielService
 from sme_gend.ui.confirm_dialogs import confirm_yes_no
@@ -87,6 +88,7 @@ class BulkStructurePickDialog(QDialog):
         btn_new.clicked.connect(self._on_new_structure)
 
         struct_row = QHBoxLayout()
+        struct_row.addWidget(QLabel("Structure * :"))
         struct_row.addWidget(self._structure, stretch=1)
         struct_row.addWidget(btn_new)
 
@@ -110,6 +112,7 @@ class BulkStructurePickDialog(QDialog):
         note_form = QFormLayout()
         note_form.addRow('Réf. note (facultative) :', self._reference_note)
         lay.addLayout(note_form)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
     def _reload_structures(
@@ -251,15 +254,16 @@ class BulkSubdivisionPickDialog(QDialog):
         bb.rejected.connect(self.reject)
 
         form = QFormLayout()
-        form.addRow("Structure :", self._structure)
+        form.addRow("Structure * :", self._structure)
         form.addRow("Filtrer :", self._filter)
 
         lay = QVBoxLayout(self)
         lay.addWidget(intro)
         lay.addLayout(form)
-        lay.addWidget(QLabel("Subdivision d'arme :"))
+        lay.addWidget(QLabel("Subdivision d'arme * :"))
         lay.addWidget(self._sub_list)
         lay.addWidget(create_box)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
         self._reload_subdivisions()

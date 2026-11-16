@@ -87,12 +87,13 @@ def test_grade_filter_finds_accented_display_label(app):
     assert len(view._visible_rows)==1
     view.close();view.deleteLater();app.processEvents()
 
-def test_distinction_search_includes_its_displayed_long_label():
-    from sme_gend.ui.views.distinction_referentiel_view import _RefTab
+def test_distinction_search_includes_its_displayed_long_label(app):
+    from sme_gend.ui.views.distinction_referentiel_view import DistinctionsView, NomenclatureEntry
     from sme_gend.models.distinction_ref import DistinctionRefRow
-    view=SimpleNamespace(_search=MagicMock(),_rows=[DistinctionRefRow(1,'SYN',libelle_long='MÉDAILLE SYNTHETIQUE')],_model=MagicMock(),_HEADERS=[])
-    view._search.text.return_value='medaille';_RefTab._apply_filter(view)
-    assert len(view._filtered)==1
+    view=DistinctionsView(SimpleNamespace())
+    view._entries=[NomenclatureEntry('medaille',DistinctionRefRow(1,'SYN',libelle_long='MÉDAILLE SYNTHETIQUE'))]
+    view._nom_search.setText('medaille')
+    assert len(view._shown_entries)==1
 
 def test_detaches_search_finds_accented_note():
     from sme_gend.services.detaches_service import filter_detaches_display

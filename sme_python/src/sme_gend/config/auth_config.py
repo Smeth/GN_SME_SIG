@@ -162,14 +162,20 @@ class AuthRole:
     name: str
     description: str = ""
     permissions: list[str] = field(default_factory=list)
+    # Catalogue de permissions connu lors du dernier enregistrement du rôle : une
+    # permission absente de cette liste est « nouvelle » et peut être accordée par défaut.
+    known_permissions: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "id": self.id,
             "name": self.name,
             "description": self.description,
             "permissions": list(self.permissions),
         }
+        if self.known_permissions is not None:
+            data["known_permissions"] = list(self.known_permissions)
+        return data
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> AuthRole | None:
@@ -180,11 +186,14 @@ class AuthRole:
         perms: list[str] = []
         if isinstance(perms_raw, list):
             perms = [str(p).strip() for p in perms_raw if str(p).strip()]
+        known_raw = d.get("known_permissions")
+        known = [str(p).strip() for p in known_raw if str(p).strip()] if isinstance(known_raw, list) else None
         return cls(
             id=rid,
             name=str(d.get("name", rid)).strip() or rid,
             description=str(d.get("description", "")).strip(),
             permissions=perms,
+            known_permissions=known,
         )
 
 

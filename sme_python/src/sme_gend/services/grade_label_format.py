@@ -63,6 +63,24 @@ def format_grade_display(
     return s
 
 
+def export_grade_rows(grades, settings=None) -> list:
+    """Référentiel des grades pour un export : celui fourni, sinon relu en base.
+
+    Sans référentiel, ``format_grade_display`` laisse le libellé complet
+    (« COLONEL-MAJOR ») au lieu de l'abréviation (« CLM »).
+    """
+    if grades:
+        return list(grades)
+    if settings is None:
+        return []
+    try:
+        from sme_gend.repositories.grade_repository import GradeRepository
+
+        return list(GradeRepository(settings).fetch_all())
+    except Exception:
+        return []
+
+
 def grade_combo_label(code: str, grades: Sequence[GradeRefRow] | None = None) -> str:
     """Libellé combo filtre : « CODE — libellé » si le référentiel le permet."""
     c = (code or "").strip()

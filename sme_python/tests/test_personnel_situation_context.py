@@ -103,7 +103,7 @@ def test_mission_structure(monkeypatch) -> None:
     row = _row(position_admin="Mission", access_join_id="LEG-1")
     sit = build_situation_en_cours(row, object())
     assert sit is not None
-    assert sit.fields[0] == ("Situation", "Mission")
+    assert sit.fields[0] == ("Position administrative", "Mission")
     assert sit.missing_satellite_detail is True
 
 

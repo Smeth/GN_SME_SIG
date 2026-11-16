@@ -15,7 +15,8 @@ class BulkDiplomaResult:
     successful_row_ids: set[str] = field(default_factory=set)
 
 
-def add_bulk_diploma(settings, rows, values, report=lambda message: None, *, permission='effectifs.edition'):
+def add_bulk_diploma(settings, rows, values, report=lambda message: None, *, permission='effectifs.edition',
+                     undo_sink=None):
     from sme_gend.services.action_permissions import assert_any_permission
     from sme_gend.services.sensitive_data_policy import assert_may_add_diplome
     from sme_gend.services.sme_editing_policy import evaluate_editing_state_for_settings
@@ -45,7 +46,8 @@ def add_bulk_diploma(settings, rows, values, report=lambda message: None, *, per
             state = evaluate_editing_state_for_settings(settings)
             if state.locked:
                 raise PermissionError(state.detail)
-            with _personnel_write(settings, reason='bulk_diploma'):
+            from sme_gend.services.position_change_undo import tracked_change
+            with _personnel_write(settings, reason='bulk_diploma'), tracked_change(settings, row.id, undo_sink):
                 aid = service.agent_id_for_row(row)
                 if aid in seen:
                     result.duplicate_agents += 1

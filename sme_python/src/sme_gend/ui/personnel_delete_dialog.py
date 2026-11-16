@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.config.personnel_loss_motifs import PERSONNEL_LOSS_MOTIFS
 
 
@@ -46,6 +47,7 @@ def pick_personnel_loss_motif(
     for opt in PERSONNEL_LOSS_MOTIFS:
         combo.addItem(opt)
     lay.addWidget(combo)
+    lay.addWidget(required_fields_note())
     bb = QDialogButtonBox(
         QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
     )

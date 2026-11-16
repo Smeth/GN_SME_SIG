@@ -78,6 +78,14 @@ def prompt_satellite_for_row(
         return True
     join_key = row.satellite_join_key()
     if not join_key:
+        # Avant : retour silencieux, « Enregistrer » semblait ne rien faire.
+        QMessageBox.warning(
+            parent,
+            "Fiche complémentaire",
+            f"La fiche {padmin_label_for_kind(kind)} ne peut pas être créée : cet agent n'a pas "
+            "d'identifiant de liaison (N° de fiche agent).\n\n"
+            "Rien n'a été enregistré. Complétez le N° de fiche agent, ou gardez la position précédente.",
+        )
         return False
     sat = NumeriqueSatelliteRepository(settings)
     existing = _load_existing(sat, kind, join_key)
@@ -262,6 +270,36 @@ def _prompt_carriere_fiche(parent, settings, row, *, kind, prepare_only=False):
     return True
 
 
+_EXTRA_FIELDS = {
+    "ADMIN": "la fiche de congé (type, dates de début et de fin)",
+    "Déserteur": "Date de désertion, Réf/note, Observation",
+    "Punis": "LieuDeten, motif, Peine",
+    "Prison MA": "LieuDeten, motif, Peine",
+    "Inst Mise Route": "OBS",
+    "Détaché": "DateDet *, Autorite *, Lieu, RefNds",
+    "malade": "DateConstat, Pathologie, Obs (tous facultatifs)",
+    "mission": "Nature *, LieuMission, Refnds, DateDepart",
+    "stage": "Naturestage *, LieuStage, DateDebutFin (début et fin)",
+}
+
+
+def position_extra_fields_hint(old_padmin: str | None, new_padmin: str | None) -> str:
+    """Annonce, sous le champ Position, la fenêtre qui s'ouvre au choix de la position."""
+    kind = additional_position_kind(new_padmin)
+    if kind is not None:
+        if kind == additional_position_kind(old_padmin):
+            return ""
+        fields = _EXTRA_FIELDS.get(kind)
+    else:
+        sat_kind = kind_requires_satellite_prompt(old_padmin, new_padmin)
+        if sat_kind is None:
+            return ""
+        fields = _EXTRA_FIELDS.get(sat_kind, _EXTRA_FIELDS["stage"])
+    if not fields:
+        return ""
+    return f"En choisissant cette position, une fenêtre demandera : {fields}."
+
+
 def prepare_position_change(parent, settings, row, *, old_padmin, new_padmin):
     """Collect the form first; the caller owns the eventual write transaction."""
     kind = additional_position_kind(new_padmin)
@@ -296,6 +334,7 @@ def bulk_apply_mission_or_stage(
     settings: Settings,
     rows: list[ListeGeneraleRow],
     *, successful_ids: set[str] | None = None,
+    undo_sink: dict | None = None,
 ) -> tuple[int, list[str]] | None:
     """
     Dialogue masse → mise à jour padmin + fiche satellite pour chaque ligne.
@@ -336,7 +375,8 @@ def bulk_apply_mission_or_stage(
             updated = replace(row, position_admin=new_padmin)
             try:
                 from sme_gend.services.personnel_service import _personnel_write
-                with _personnel_write(settings), position_edit(settings,row):
+                from sme_gend.services.position_change_undo import tracked_change
+                with _personnel_write(settings), tracked_change(settings, row.id, undo_sink),                         position_edit(settings, row):
                     personnel.update_personnel(
                         row, updated, edit_motif="Affectation groupée de position administrative.",
                     )

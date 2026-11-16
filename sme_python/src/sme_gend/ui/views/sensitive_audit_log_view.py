@@ -236,6 +236,11 @@ class SensitiveAuditLogView(QWidget):
             self._table.setColumnWidth(column, width)
         self._table.verticalHeader().setVisible(False)
         self._table.doubleClicked.connect(self._on_row_double_clicked)
+        if not global_activity:
+            # Le résumé lisible est dans « Détail » ; le contenu technique complet
+            # (JSON) reste consultable par double-clic sur la ligne.
+            self._table.setColumnHidden(6, True)
+            self._table.setToolTip("Double-clic sur une ligne : détail complet de l'entrée.")
         self._entries: list[dict] = []
 
         self._lbl_count = QLabel()
@@ -601,6 +606,8 @@ class SensitiveAuditLogView(QWidget):
         for entry in entries:
             pid = str(entry.get("personnel_id") or "")
             nom = str(entry.get("personnel_nom") or "")
+            if not nom:
+                nom = str(entry_payload(entry).get("personnel_nom") or "")
             agent_txt = f"{pid} — {nom}".strip(" —") if nom else (pid or "—")
             payload_preview = ""
             payload = entry_payload(entry)
@@ -665,7 +672,7 @@ class SensitiveAuditLogView(QWidget):
         header.setWordWrap(True)
         header.setTextFormat(Qt.TextFormat.RichText)
         lay.addWidget(header)
-        lay.addWidget(QLabel("<b>Données enregistrées complètes (JSON)</b>"))
+        lay.addWidget(QLabel("<b>Données techniques complètes</b> (trace intégrale, telle qu'enregistrée)"))
         payload_view = QPlainTextEdit(payload_full)
         payload_view.setReadOnly(True)
         payload_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)

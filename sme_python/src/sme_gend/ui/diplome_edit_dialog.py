@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.agent_dossier import (
     AgentDiplomeRow,
     DIPLOME_CATEGORIES,
@@ -78,6 +79,8 @@ class DiplomeEditDialog(QDialog):
         self._keep_unknown.setVisible(self._imported_unknown)
         self._keep_unknown.setToolTip("La valeur Access d'origine reste dans les observations. Renseignez une date à quatre chiffres après vérification.")
         form.addRow('', self._keep_unknown)
+        if self._imported_unknown:
+            self._date.setToolTip("Obligatoire, sauf si « conserver le diplôme sans date » est coché.")
         form.addRow("Lieu", self._lieu)
         form.addRow("Mention", self._mention)
         form.addRow("Établissement", self._etab)
@@ -89,6 +92,7 @@ class DiplomeEditDialog(QDialog):
 
         lay = QVBoxLayout(self)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
         lay.addWidget(bb)
 
     def _on_ok(self) -> None:

@@ -9,7 +9,8 @@ class BulkDetachmentResult:
     errors: list[str] = field(default_factory=list)
 
 
-def detach_agents(settings, rows, fiche, report=lambda message: None, *, permission='effectifs.edition'):
+def detach_agents(settings, rows, fiche, report=lambda message: None, *, permission='effectifs.edition',
+                  undo_sink=None):
     """Détache les agents : même fiche que Access TabDetachement (DateDet, Autorite, Lieu, RefNds)."""
     from sme_gend.services.action_permissions import assert_any_permission
     from sme_gend.services.sensitive_data_policy import assert_may_edit_personnel
@@ -49,7 +50,9 @@ def detach_agents(settings, rows, fiche, report=lambda message: None, *, permiss
                 fields = ('structure', 'position_admin', 'subdivision_arme', 'fonction')
                 if current is None or any(getattr(current, f) != getattr(row, f) for f in fields):
                     raise ValueError('La situation a changé. Actualisez avant de recommencer.')
-                write_detachment(settings, row, fiche, baseline=row.position_admin)
+                from sme_gend.services.position_change_undo import tracked_change
+                with tracked_change(settings, row.id, undo_sink):
+                    write_detachment(settings, row, fiche, baseline=row.position_admin)
             seen.add(aid)
             result.successful_row_ids.add(row.id)
         except CommittedMirrorError:

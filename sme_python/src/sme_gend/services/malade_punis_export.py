@@ -13,7 +13,7 @@ from openpyxl.utils import get_column_letter
 
 from sme_gend.models.liste_generale import ListeGeneraleRow
 from sme_gend.models.numerique_satellite import MaladeDetail
-from sme_gend.services.grade_label_format import format_grade_display
+from sme_gend.services.grade_label_format import export_grade_rows, format_grade_display
 
 
 def _autosize(ws, headers: tuple[str, ...], first_row: int, last_row: int) -> None:
@@ -39,6 +39,7 @@ def export_malades_workbook(
     grades=None,
     settings=None,
 ) -> None:
+    grades = export_grade_rows(grades, settings)
     wb = Workbook()
     ws = wb.active
     ws.title = "Malades"
@@ -77,6 +78,7 @@ def export_malades_workbook(
 def export_punis_workbook(dest: Path, *, rows: list[ListeGeneraleRow], grades=None, settings=None,
                           details=None) -> None:
     """``details`` : {id ligne carrière: PunitionDetail} (lieu de détention, motif, peine)."""
+    grades = export_grade_rows(grades, settings)
     details = details or {}
     wb = Workbook()
     ws = wb.active

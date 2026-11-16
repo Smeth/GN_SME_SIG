@@ -22,6 +22,8 @@ def add_bulk_conge(
     rows: list[ListeGeneraleRow],
     values: dict,
     report: Callable[[str], None] = lambda _message: None,
+    *,
+    undo_sink: dict | None = None,
 ) -> BulkCongeResult:
     from sme_gend.repositories.mysql_connection import CommittedMirrorError
     from sme_gend.services.agent_conge_service import CONGE_TYPE_LABELS, quota_days_between
@@ -60,7 +62,14 @@ def add_bulk_conge(
             state = evaluate_editing_state_for_settings(settings)
             if state.locked:
                 raise PermissionError(state.detail)
-            with position_edit(settings, row):
+            from contextlib import nullcontext
+            from sme_gend.services.personnel_service import _personnel_write
+            from sme_gend.services.position_change_undo import tracked_change
+            # Avec Ctrl+Z demandé, la copie de l'historique et le congé partagent une
+            # transaction (la copie doit voir exactement ce que le congé a écrit).
+            transaction = (_personnel_write(settings, reason='bulk_conge')
+                           if undo_sink is not None else nullcontext())
+            with transaction, tracked_change(settings, row.id, undo_sink), position_edit(settings, row):
                 service.add_conge(key, **values)
             seen.add(normalized_key)
             result.added += 1

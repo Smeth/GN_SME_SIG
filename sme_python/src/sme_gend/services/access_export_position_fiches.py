@@ -94,16 +94,12 @@ def _detachements(mcur, agent_ids, month_end) -> dict[int, tuple]:
 
 
 def _mise_route_obs(values: tuple | None) -> str | None:
-    """OBS d'Access ; sans observation, la fiche saisie (destination, date, réf.) y est résumée."""
+    """OBS d'Access (anciennes saisies destination / date / réf. reprises si OBS est vide)."""
+    from sme_gend.models.numerique_satellite import mise_route_obs
+
     if not values:
         return None
-    obs, destination, day, reference = values[3], values[4], values[5], values[6]
-    if _text(obs):
-        return _text(obs)
-    parts = [f"Destination : {destination}" if _text(destination) else None,
-             f"Date : {_day(day)}" if _day(day) else None,
-             f"Réf. : {reference}" if _text(reference) else None]
-    return _text(" ; ".join(p for p in parts if p))
+    return _text(mise_route_obs(values[3], values[4], values[5], values[6]))
 
 
 def write_position_fiches(acur, mcur, *, liste_rows, id_map, ym: str, periode_id: int) -> dict[str, int]:

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.agent_evenement import AgentMaladeRow
 from sme_gend.services.date_display import fr_date
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
@@ -73,6 +74,7 @@ class MaladeEditDialog(QDialog):
         form.addRow("Pathologie", self._path)
         form.addRow("Observation", self._obs)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
 
         bb = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel

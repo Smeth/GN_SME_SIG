@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.search_text import normalize_search_text
 
 from collections.abc import Callable
@@ -244,6 +245,7 @@ class _PadminDialog(QDialog):
 
         lay = QVBoxLayout(self)
         lay.addLayout(form)
+        lay.addWidget(required_fields_note())
         lay.addWidget(note)
         lay.addWidget(bb)
 

@@ -98,6 +98,20 @@ def ensure_fonction_priority_config(settings: Settings) -> FonctionPriorityConfi
     return initial
 
 
+def replace_fonction_in_priority(settings: Settings, source_id: int, target_id: int) -> None:
+    """Après une fusion : la fonction gardée prend la place du doublon dans l'ordre d'affichage."""
+    from sme_gend.services.shared_config_write import save_shared_model
+    from sme_gend.services.shared_reference_write import shared_reference_write
+    with shared_reference_write(settings):
+        cfg = load_fonction_priority_config(settings)
+        sid, tid = int(source_id), int(target_id)
+        if sid not in cfg.fonction_ids:
+            return
+        ids = [tid if x == sid else x for x in cfg.fonction_ids]
+        cfg.fonction_ids = [x for i, x in enumerate(ids) if x not in ids[:i]]
+        save_shared_model(settings, KEY_FONCTION_PRIORITY, cfg)
+
+
 def prune_fonction_from_priority(settings: Settings, fonction_id: int) -> None:
     from sme_gend.services.shared_config_write import save_shared_model
     from sme_gend.services.shared_reference_write import shared_reference_write

@@ -9,15 +9,17 @@ from dataclasses import dataclass
 import logging
 
 from PySide6.QtCore import QTimer, QSize, Qt, QEvent
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
     QFrame,
+    QBoxLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSizePolicy,
@@ -117,7 +119,9 @@ from sme_gend.ui.context_banner import ContextBanner
 from sme_gend.ui.access_control import first_accessible_page, session_can_access_page
 from sme_gend.ui.session_lock_overlay import SessionLockOverlay
 from sme_gend.ui.lazy_stack_page import LazyStackPage
+from sme_gend.ui.sidebar_icons import menu_icon, sidebar_icon
 from sme_gend.ui.sidebar_navigation import (
+    ROLE_ICON_KEY,
     ROLE_KIND,
     ROLE_LABEL,
     ROLE_STACK,
@@ -447,6 +451,8 @@ class ShellWindow(QMainWindow):
         self._apply_nav_permissions()
 
         self._nav.itemClicked.connect(self._on_nav_item_clicked)
+        self._nav.itemExpanded.connect(self._keep_groups_closed_when_compact)
+        self._nav.currentItemChanged.connect(lambda *_: self._refresh_nav_group_badges())
         self._stack.setCurrentIndex(PAGE_DASHBOARD)
         self._stack.currentChanged.connect(self._on_content_page_changed)
         self._update_window_page_title(self._stack.currentIndex())
@@ -488,7 +494,8 @@ class ShellWindow(QMainWindow):
         head_txt.addWidget(self._sidebar_sub)
 
         self._btn_collapse_sidebar = QToolButton()
-        self._btn_collapse_sidebar.setText("◀")
+        self._btn_collapse_sidebar.setIcon(sidebar_icon("chevrons_left"))
+        self._btn_collapse_sidebar.setIconSize(QSize(18, 18))
         self._btn_collapse_sidebar.setObjectName("sidebarCollapseBtn")
         self._btn_collapse_sidebar.setToolTip("Réduire aux icônes")
         self._btn_collapse_sidebar.setAutoRaise(True)
@@ -508,7 +515,9 @@ class ShellWindow(QMainWindow):
 
         # --- En-tête compact : uniquement un bouton large « développer » (évite logo 56px + barre 72px) ---
         self._btn_expand_sidebar = QToolButton()
-        self._btn_expand_sidebar.setText("▶")
+        self._btn_expand_sidebar.setIcon(sidebar_icon("chevrons_right"))
+        self._btn_expand_sidebar.setIconSize(QSize(22, 22))
+        self._btn_expand_sidebar.setAutoRaise(True)
         self._btn_expand_sidebar.setObjectName("sidebarExpandBtn")
         self._btn_expand_sidebar.setToolTip("Développer la barre latérale")
         self._btn_expand_sidebar.setMinimumHeight(40)
@@ -634,8 +643,9 @@ class ShellWindow(QMainWindow):
         self._side_lay.addWidget(self._period_panel)
 
         self._btn_close_month_compact = QToolButton()
-        self._btn_close_month_compact.setText("Clôturer")
-        self._btn_close_month_compact.setObjectName("sidebarPeriodBtnPrimary")
+        self._btn_close_month_compact.setIcon(sidebar_icon("lock"))
+        self._btn_close_month_compact.setIconSize(QSize(24, 24))
+        self._btn_close_month_compact.setObjectName("sidebarCompactBtn")
         self._btn_close_month_compact.setToolTip(_CLOSE_MONTH_TTIP)
         self._btn_close_month_compact.setAutoRaise(True)
         self._btn_close_month_compact.clicked.connect(self._open_month_closure_from_sidebar)
@@ -645,6 +655,8 @@ class ShellWindow(QMainWindow):
         self._btn_search_sidebar = QToolButton()
         self._btn_search_sidebar.setObjectName("sidebarFooterBtn")
         self._btn_search_sidebar.setText("Recherche")
+        self._btn_search_sidebar.setIcon(sidebar_icon("search"))
+        self._btn_search_sidebar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._btn_search_sidebar.setToolTip("Recherche personnel (Ctrl+K)")
         self._btn_search_sidebar.setAutoRaise(True)
         self._btn_search_sidebar.clicked.connect(self._open_global_search)
@@ -652,11 +664,14 @@ class ShellWindow(QMainWindow):
         self._btn_logout_sidebar = QToolButton()
         self._btn_logout_sidebar.setObjectName("sidebarFooterBtn")
         self._btn_logout_sidebar.setText("Se déconnecter")
+        self._btn_logout_sidebar.setIcon(sidebar_icon("logout"))
+        self._btn_logout_sidebar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._btn_logout_sidebar.setToolTip("Fermer la session et revenir à l'écran de connexion.")
         self._btn_logout_sidebar.setAutoRaise(True)
         self._btn_logout_sidebar.setEnabled(self._auth_session is not None)
         self._btn_logout_sidebar.clicked.connect(self._logout_user)
-        footer_actions = QHBoxLayout()
+        footer_actions = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._footer_actions = footer_actions
         footer_actions.setContentsMargins(0, 0, 0, 0)
         footer_actions.setSpacing(12)
         footer_actions.addWidget(self._btn_logout_sidebar)
@@ -1300,8 +1315,64 @@ class ShellWindow(QMainWindow):
         except (TypeError, ValueError):
             return
         if stack_idx < 0:
+            if self._sidebar_compact:
+                self._show_compact_group_menu(item)
             return
         self._go_page(stack_idx)
+
+    # --- Barre repliée : menus flottants et groupe actif ---------------------------------
+    def _compact_group_menu(self, folder: QTreeWidgetItem) -> QMenu:
+        """Menu des pages d'un groupe, avec leur nom (barre repliée)."""
+        menu = QMenu(self._nav)
+        title = menu.addAction(str(folder.data(0, ROLE_LABEL) or folder.text(0)))
+        title.setEnabled(False)
+        menu.addSeparator()
+        current = self._page_to_item.get(self._stack.currentIndex())
+        dark_menu = menu.palette().color(QPalette.ColorRole.Window).lightness() < 128
+        for j in range(folder.childCount()):
+            child = folder.child(j)
+            if child.isHidden():
+                continue
+            key = child.data(0, ROLE_ICON_KEY)
+            icon = menu_icon(str(key), dark_background=dark_menu) if key else child.icon(0)
+            act = menu.addAction(icon, str(child.data(0, ROLE_LABEL) or ""))
+            act.setEnabled(not child.isDisabled())
+            act.setCheckable(True)
+            act.setChecked(child is current)
+            act.triggered.connect(lambda _=False, it=child: self._on_nav_item_clicked(it, 0))
+        return menu
+
+    def _show_compact_group_menu(self, folder: QTreeWidgetItem) -> None:
+        menu = self._compact_group_menu(folder)
+        rect = self._nav.visualItemRect(folder)
+        menu.exec(self._nav.viewport().mapToGlobal(rect.topRight()))
+
+    def _center_compact_buttons(self, compact: bool) -> None:
+        """Barre repliée : boutons du bas centrés sous la colonne d'icônes."""
+        align = Qt.AlignmentFlag.AlignHCenter if compact else Qt.AlignmentFlag(0)
+        self._side_lay.setAlignment(self._btn_close_month_compact, align)
+        for btn in (self._btn_search_sidebar, self._btn_logout_sidebar):
+            self._footer_actions.setAlignment(btn, align)
+
+    def _keep_groups_closed_when_compact(self, item: QTreeWidgetItem) -> None:
+        # Barre repliée : les pages s'ouvrent par menu flottant, jamais en icônes sans nom.
+        if self._sidebar_compact:
+            item.setExpanded(False)
+
+    def _active_nav_group(self) -> QTreeWidgetItem | None:
+        item = self._page_to_item.get(self._stack.currentIndex())
+        while item is not None and item.parent() is not None:
+            item = item.parent()
+        return item if item is not None and item.childCount() else None
+
+    def _refresh_nav_group_badges(self) -> None:
+        """Barre repliée : le groupe de la page ouverte porte une pastille jaune."""
+        active = self._active_nav_group() if self._sidebar_compact else None
+        for i in range(self._nav.topLevelItemCount()):
+            top = self._nav.topLevelItem(i)
+            key = top.data(0, ROLE_ICON_KEY)
+            if key:
+                top.setIcon(0, sidebar_icon(str(key), active=top is active))
 
     def _update_window_page_title(self, index: int) -> None:
         label = self._nav_labels[index].strip() if 0 <= index < len(self._nav_labels) else ""
@@ -1538,22 +1609,41 @@ class ShellWindow(QMainWindow):
     def _go_next_month(self) -> None:
         self._navigate_month(+1)
 
-    def _month_nav_bounds(self) -> tuple[bool, bool]:
-        """Retourne (peut_reculer, peut_avancer) selon les mois connus en base."""
-        from sme_gend.services.sme_month_closure import canonical_sme_mois_yyyy_mm
+    def _navigable_months(self) -> list[str]:
+        """Mois des flèches ◄ ► (même règle que « Changer de période »)."""
+        from sme_gend.services.sme_month_closure import find_archive_for_month
+        from sme_gend.services.sme_month_listing import navigable_months
         from sme_gend.services.sme_workspace_service import SmeWorkspaceService
-        current = self._display_mois()
 
         try:
-            mois_list = SmeWorkspaceService(self._settings).list_known_months()
+            ws = SmeWorkspaceService(self._settings)
+            months = ws.list_known_months()
         except Exception:
-            mois_list = []
+            return []
+        try:
+            counts = ws.month_career_counts()
+        except Exception:
+            counts = None
+        archives = set()
+        for month in months:
+            try:
+                if find_archive_for_month(month) is not None:
+                    archives.add(month)
+            except Exception:
+                pass
+        return navigable_months(months, career_counts=counts, archives=archives,
+                                work_month=self._operational_mois())
 
-        if not mois_list or current not in mois_list:
+    def _month_nav_bounds(self) -> tuple[bool, bool]:
+        """Retourne (peut_reculer, peut_avancer) parmi les mois parcourables."""
+        from sme_gend.services.sme_month_listing import neighbour_month
+
+        months = self._navigable_months()
+        if not months:
             return True, True
-
-        idx = mois_list.index(current)
-        return idx > 0, idx < len(mois_list) - 1
+        current = self._display_mois() or None
+        return (neighbour_month(months, current, -1) is not None,
+                neighbour_month(months, current, +1) is not None)
 
     def _update_month_nav_buttons(self) -> None:
         can_prev, can_next = self._month_nav_bounds()
@@ -1624,24 +1714,13 @@ class ShellWindow(QMainWindow):
         self.refresh_for_month_change()
 
     def _navigate_month(self, direction: int) -> None:
-        from sme_gend.services.sme_month_closure import canonical_sme_mois_yyyy_mm
-        from sme_gend.services.sme_workspace_service import SmeWorkspaceService
-        current = self._display_mois()
+        from sme_gend.services.sme_month_listing import neighbour_month
 
-        mois_list: list[str] = []
-        try:
-            mois_list = SmeWorkspaceService(self._settings).list_known_months()
-        except Exception:
-            pass
-
+        current = self._display_mois() or None
+        months = self._navigable_months()
         new_mois: str | None = None
-        if mois_list:
-            if current in mois_list:
-                new_idx = mois_list.index(current) + direction
-                if 0 <= new_idx < len(mois_list):
-                    new_mois = mois_list[new_idx]
-            else:
-                new_mois = mois_list[-1] if direction > 0 else mois_list[0]
+        if months:
+            new_mois = neighbour_month(months, current, direction)
         elif current:
             try:
                 y, m = int(current[:4]), int(current[5:7])
@@ -1829,6 +1908,7 @@ class ShellWindow(QMainWindow):
         fermes_set = set(ws.list_closed_months())
 
         tabsme_map: dict[str, str] = {}
+        codsme_map: dict[str, str] = {}
         try:
             repo = SmeRepository(self._settings)
             if repo.table_exists():
@@ -1836,6 +1916,7 @@ class ShellWindow(QMainWindow):
                     ym = canonical_sme_mois_yyyy_mm(r.mois)
                     if ym:
                         tabsme_map[ym] = r.statut or "—"
+                        codsme_map[ym] = r.codsme or ""
         except Exception:
             pass
 
@@ -1876,7 +1957,7 @@ class ShellWindow(QMainWindow):
             "Liste des mois (<code>sme_periode</code> + fichiers <code>sme_archives/</code>). "
             f"<b>Archive disque</b> = copie .mdb{arch_hint}. "
             "<b>Effectifs MySQL</b> = nombre de situations de carrière rattachées au mois. "
-            "Une période enregistrée peut être vide ; sa présence ne prouve pas un import d'effectifs.<br><br>"
+            "Les mois sans effectifs (créés automatiquement) sont masqués par défaut ; rien n'est supprimé.<br><br>"
             f"<b>Mois de travail actuel :</b> {op_mois or '—'}.<br>"
             "Double-clic : <b>consulter</b> un mois sans changer le mois de travail des autres postes. "
             "L'activation est réservée au bouton « Définir comme mois de travail » ; "
@@ -1895,6 +1976,11 @@ class ShellWindow(QMainWindow):
         tbl.setAlternatingRowColors(True)
         tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
 
+        from sme_gend.services.sme_month_listing import (
+            EMPTY_MONTHS_HELP, empty_month_origin, is_hidden_by_default,
+        )
+
+        hidden_rows: list[int] = []
         for row, ym in enumerate(sorted_months):
             archive = find_archive_for_month(ym)
             statut = tabsme_map.get(ym, "—")
@@ -1917,6 +2003,9 @@ class ShellWindow(QMainWindow):
             elif archive is not None:
                 etat = "Archive + MySQL"
                 row_color = QColor("#e3f2fd")
+            elif career_counts.get(ym) == 0:
+                etat = empty_month_origin(statut, codsme_map.get(ym))
+                row_color = None
             elif is_ferme:
                 etat = "Clôturé" + (" · MySQL" if in_mysql else " · vide")
                 row_color = QColor("#fff8e1")
@@ -1938,6 +2027,12 @@ class ShellWindow(QMainWindow):
             )
             tbl.setItem(row, 3, QTableWidgetItem(data_label))
             tbl.setItem(row, 4, QTableWidgetItem(etat))
+            if count == 0:
+                for col in range(5):
+                    tbl.item(row, col).setToolTip(EMPTY_MONTHS_HELP)
+            if is_hidden_by_default(ym, career_count=count, has_archive=archive is not None,
+                                    work_month=op_mois, displayed_month=self._display_mois()):
+                hidden_rows.append(row)
 
             if row_color:
                 # Fond pastel volontairement identique clair/sombre — le texte doit
@@ -1975,6 +2070,19 @@ class ShellWindow(QMainWindow):
             _on_activate(it.text().strip())
 
         tbl.cellDoubleClicked.connect(_on_double_click)
+        from PySide6.QtWidgets import QCheckBox
+
+        show_empty = QCheckBox(f"Afficher aussi les mois sans effectifs ({len(hidden_rows)})")
+        show_empty.setToolTip(EMPTY_MONTHS_HELP)
+        show_empty.setVisible(bool(hidden_rows))
+
+        def _apply_empty_filter(show: bool) -> None:
+            for hidden_row in hidden_rows:
+                tbl.setRowHidden(hidden_row, not show)
+
+        show_empty.toggled.connect(_apply_empty_filter)
+        _apply_empty_filter(False)
+        lay.addWidget(show_empty)
         lay.addWidget(tbl)
 
         btn_row = QHBoxLayout()
@@ -2750,8 +2858,12 @@ class ShellWindow(QMainWindow):
             self._sidebar_frame.setMaximumWidth(100)
             self._period_panel.hide()
             self._btn_close_month_compact.show()
-            self._btn_search_sidebar.setText("⌕")
-            self._btn_logout_sidebar.setText("⎋")
+            for btn in (self._btn_search_sidebar, self._btn_logout_sidebar):
+                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+                btn.setIconSize(QSize(22, 22))
+            self._footer_actions.setDirection(QBoxLayout.Direction.TopToBottom)
+            self._center_compact_buttons(True)
+            self._nav.collapseAll()
             self._header_stack.setCurrentIndex(1)
             self._nav.setIconSize(QSize(26, 26))
             # Icônes alignées : pas d'indentation de branche (évite décalage + chevauchement scrollbar)
@@ -2765,8 +2877,11 @@ class ShellWindow(QMainWindow):
             self._sidebar_frame.setMaximumWidth(300)
             self._period_panel.show()
             self._btn_close_month_compact.hide()
-            self._btn_search_sidebar.setText("Recherche")
-            self._btn_logout_sidebar.setText("Se déconnecter")
+            for btn in (self._btn_search_sidebar, self._btn_logout_sidebar):
+                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+                btn.setIconSize(QSize(16, 16))
+            self._footer_actions.setDirection(QBoxLayout.Direction.LeftToRight)
+            self._center_compact_buttons(False)
             self._header_stack.setCurrentIndex(0)
             self._nav.setIconSize(QSize(22, 22))
             self._nav.setIndentation(14)
@@ -2774,6 +2889,10 @@ class ShellWindow(QMainWindow):
             self._nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             self._set_nav_compact_labels(False)
             self._side_lay.setContentsMargins(12, 20, 12, 16)
+            current = self._page_to_item.get(self._stack.currentIndex())
+            if current is not None and current.parent() is not None:
+                current.parent().setExpanded(True)   # retrouve la page ouverte
+        self._refresh_nav_group_badges()
 
     def _collapse_sidebar(self) -> None:
         self._set_sidebar_compact(True)

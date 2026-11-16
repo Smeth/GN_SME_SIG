@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QComboBox,
     QInputDialog,
+    QAbstractItemView,
     QListWidget,
     QMessageBox,
     QPushButton,
@@ -47,7 +48,7 @@ class StructureSubdivisionsDialog(QDialog):
         allow_edit: bool = True,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Subdivisions d'arme — {structure.code}")
+        self.setWindowTitle(f"Subdivisions — {structure.code}")
         self.setModal(True)
         self.setMinimumWidth(420)
         self.setObjectName("StructureSubdivisionsDialog")
@@ -59,6 +60,9 @@ class StructureSubdivisionsDialog(QDialog):
         self._org = StructureOrganigramService(service.settings)
         self._snapshot = None
         self._node = None
+        # Régions : rattachement brigade → compagnie (même enregistrement que Liste des présents > Organiser…).
+        self._is_region = (structure.code or "").upper().startswith("RG-")
+        self._org_snapshot = None
 
         title = QLabel(structure.designation or structure.code)
         title.setObjectName("modalTitle")
@@ -81,13 +85,16 @@ class StructureSubdivisionsDialog(QDialog):
         self._list = QListWidget()
         self._list.setAlternatingRowColors(True)
         self._list.setMinimumHeight(200)
+        # Plusieurs brigades peuvent être rattachées d'un coup à la même compagnie.
+        self._list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
 
         self._btn_refresh = QPushButton("Actualiser la liste")
         self._btn_refresh.clicked.connect(lambda: self._reload_list(silent=False))
 
         btn_row = WrapLayout()
         btn_row.addWidget(self._btn_refresh)
-        self._btn_add_sub = QPushButton("Créer / rattacher…")
+        self._btn_add_sub = QPushButton("Nouvelle subdivision…")
+        self._btn_add_sub.setToolTip("Ajoute une subdivision à cette structure : il suffit de saisir son nom.")
         self._btn_rename_sub = QPushButton("Renommer…")
         self._btn_delete_sub = QPushButton("Supprimer le rattachement…")
         for button, action in ((self._btn_add_sub,'create'),(self._btn_rename_sub,'rename'),(self._btn_delete_sub,'delete')):
@@ -95,6 +102,29 @@ class StructureSubdivisionsDialog(QDialog):
             button.setEnabled(allow_edit)
             btn_row.addWidget(button)
         self._list.currentItemChanged.connect(self._sync_subdivision_actions)
+        self._list.itemSelectionChanged.connect(self._sync_subdivision_actions)
+
+        self._g_company = QGroupBox("Compagnies et brigades")
+        self._g_company.setObjectName("settingsPathsGroup")
+        self._g_company.setVisible(self._is_region)
+        self._company_hint = QLabel(
+            "Sélectionnez une ou plusieurs brigades (Ctrl ou Maj + clic), puis choisissez leur compagnie. "
+            "La liste des présents et ses exports placent ensuite les brigades sous leur compagnie. "
+            "Même enregistrement que Liste des présents > Organiser…"
+        )
+        self._company_hint.setWordWrap(True)
+        self._company_hint.setObjectName("settingsPathsHint")
+        self._btn_attach_company = QPushButton("Rattacher à une compagnie…")
+        self._btn_attach_company.clicked.connect(self._attach_to_company)
+        self._btn_detach_company = QPushButton("Retirer de la compagnie")
+        self._btn_detach_company.clicked.connect(self._detach_from_company)
+        company_row = QHBoxLayout()
+        company_row.addWidget(self._btn_attach_company)
+        company_row.addWidget(self._btn_detach_company)
+        company_row.addStretch()
+        company_lay = QVBoxLayout(self._g_company)
+        company_lay.addWidget(self._company_hint)
+        company_lay.addLayout(company_row)
 
         # Édition intégrée (au lieu d'une modale imbriquée) : le code n'est pas
         # modifiable une fois la structure créée, seuls désignation et ordre le sont.
@@ -133,6 +163,7 @@ class StructureSubdivisionsDialog(QDialog):
         lay.addWidget(sub)
         lay.addLayout(btn_row)
         lay.addWidget(self._list, stretch=1)
+        lay.addWidget(self._g_company)
         lay.addWidget(self._g_edit)
         lay.addWidget(bb)
 
@@ -161,6 +192,7 @@ class StructureSubdivisionsDialog(QDialog):
             QMessageBox.critical(self, "Subdivisions", str(e))
             return
         self._snapshot, self._node = snapshot, node
+        self._org_snapshot = self._load_organization() if self._is_region else None
         self._list.clear()
         self._sync_subdivision_actions()
         if not node.subdivisions:
@@ -171,8 +203,13 @@ class StructureSubdivisionsDialog(QDialog):
             return
         for s in node.subdivisions:
             origin = "Rattachée au référentiel" if s.from_referentiel else "Donnée seule — à rattacher"
-            self._list.addItem(f"{s.libelle} — {origin} · {s.agent_count} fiche(s) du mois")
-            self._list.item(self._list.count()-1).setData(Qt.ItemDataRole.UserRole,s)
+            text = f"{s.libelle} — {origin} · {s.agent_count} fiche(s) du mois"
+            company_text, tooltip = self._company_text(s.rsa_id)
+            self._list.addItem(text + company_text)
+            item = self._list.item(self._list.count()-1)
+            item.setData(Qt.ItemDataRole.UserRole,s)
+            if tooltip:
+                item.setToolTip(tooltip)
         self._sync_subdivision_actions()
 
     def _sync_subdivision_actions(self, *args):
@@ -182,6 +219,131 @@ class StructureSubdivisionsDialog(QDialog):
         self._btn_add_sub.setEnabled(ready)
         self._btn_rename_sub.setEnabled(ready and selected is not None and selected.rsa_id is not None)
         self._btn_delete_sub.setEnabled(ready and selected is not None and selected.rsa_id is not None)
+        brigades = self._selected_brigade_ids() if self._org_snapshot is not None else []
+        units = self._org_snapshot.draft.units if self._org_snapshot is not None else {}
+        self._btn_attach_company.setEnabled(ready and bool(brigades) and bool(self._companies()))
+        self._btn_detach_company.setEnabled(ready and any(units[uid].parent is not None for uid in brigades))
+
+    # --- Compagnies et brigades (régions) ---------------------------------------------
+    def _load_organization(self):
+        from sme_gend.services.presents_organization import PresentsOrganizationService
+        try:
+            snapshot = run_reference_task(self, "Organisation",
+                                          lambda: PresentsOrganizationService(self._service.settings).load())
+        except Exception as exc:
+            self._company_hint.setText(f"Rattachements indisponibles : {exc}")
+            return None
+        return snapshot
+
+    def _structure_id(self):
+        draft = self._org_snapshot.draft
+        return next((sid for sid, pair in draft.structures.items() if pair[0] == self._structure.code), None)
+
+    def _companies(self):
+        from sme_gend.services.liste_present_rg_template import is_rg_compagnie
+        if self._org_snapshot is None:
+            return []
+        sid = self._structure_id()
+        draft = self._org_snapshot.draft
+        return [unit for uid in draft.order for unit in [draft.units[uid]]
+                if unit.structure_id == sid and unit.parent is None and is_rg_compagnie(unit.label)]
+
+    def _is_brigade(self, uid) -> bool:
+        unit = self._org_snapshot.draft.units.get(uid) if self._org_snapshot is not None else None
+        from sme_gend.services.liste_present_rg_template import is_company_member
+        return unit is not None and is_company_member(unit.label)
+
+    def _selected_brigade_ids(self) -> list[int]:
+        ids = []
+        for item in self._list.selectedItems():
+            sub = item.data(Qt.ItemDataRole.UserRole)
+            rsa = getattr(sub, "rsa_id", None)
+            if rsa is not None and self._is_brigade(rsa):
+                ids.append(rsa)
+        return ids
+
+    def _company_text(self, rsa_id) -> tuple[str, str]:
+        """Suffixe affiché : compagnie d'une brigade, ou nombre de brigades d'une compagnie."""
+        from sme_gend.services.liste_present_rg_template import is_rg_compagnie
+        if self._org_snapshot is None or rsa_id is None:
+            return "", ""
+        units = self._org_snapshot.draft.units
+        unit = units.get(rsa_id)
+        if unit is None:
+            return "", ""
+        if self._is_brigade(rsa_id):
+            if unit.parent is None:
+                return " · Compagnie : non rattachée", ""
+            return f" · Compagnie : {units[unit.parent].label}", ""
+        if is_rg_compagnie(unit.label):
+            children = [u.label for u in units.values() if u.parent == rsa_id]
+            return f" · {len(children)} brigade(s) rattachée(s)", "\n".join(children)
+        return "", ""
+
+    def _attach_to_company(self) -> None:
+        brigades = self._selected_brigade_ids()
+        companies = self._companies()
+        if not brigades or not companies:
+            QMessageBox.information(self, "Compagnie", "Sélectionnez au moins une brigade de cette région.")
+            return
+        labels = [c.label for c in companies]
+        choice, ok = QInputDialog.getItem(self, "Rattacher à une compagnie",
+                                          f"Compagnie pour {len(brigades)} brigade(s) :", labels, 0, False)
+        if not ok:
+            return
+        company = companies[labels.index(choice)]
+        self._save_company_links(brigades, ("unit", company.id))
+
+    def _detach_from_company(self) -> None:
+        units = self._org_snapshot.draft.units if self._org_snapshot is not None else {}
+        brigades = [uid for uid in self._selected_brigade_ids() if units[uid].parent is not None]
+        if not brigades:
+            QMessageBox.information(self, "Compagnie", "Sélectionnez une brigade rattachée à une compagnie.")
+            return
+        self._save_company_links(brigades, ("structure", self._structure_id()))
+
+    def _save_company_links(self, brigades: list[int], target) -> None:
+        from copy import deepcopy
+
+        from sme_gend.services.presents_organization import PresentsOrganizationService
+        from sme_gend.services.sme_editing_policy import evaluate_editing_state
+        if self._org_snapshot is None or self._org.settings != self._service.settings:
+            QMessageBox.warning(self, "Compagnie", "Rechargez les données avant cette action.")
+            return
+        if evaluate_editing_state(self._service.settings).locked:
+            QMessageBox.warning(self, "Compagnie", "Édition verrouillée pour cette période.")
+            return
+        draft = deepcopy(self._org_snapshot.draft)
+        try:
+            for uid in brigades:
+                draft.move(("unit", uid), target, "on", "attach")
+            draft.validate(self._org_snapshot.draft)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Compagnie", str(exc))
+            return
+        lines = draft.summary(self._org_snapshot.draft)
+        changes = [line for line in lines if "→" in line]
+        if not changes:
+            QMessageBox.information(self, "Compagnie", "Aucun changement : ces brigades sont déjà à cette place.")
+            return
+        if not confirm_yes_no(self, "Confirmer les rattachements",
+                              "\n".join(changes) + "\n\nLa liste des présents suivra cette organisation.",
+                              default_no=True):
+            return
+        snapshot = self._org_snapshot
+        try:
+            run_reference_task(self, "Organisation",
+                               lambda: PresentsOrganizationService(self._service.settings).save(snapshot, draft))
+        except ReferenceConflictError as exc:
+            show_reference_conflict(self, exc)
+            self._reload_list(silent=True)
+            return
+        except Exception as exc:
+            QMessageBox.warning(self, "Compagnie", str(exc))
+            return
+        self._reload_list(silent=True)
+        if self._on_structure_changed:
+            self._on_structure_changed()
 
     def _change_subdivision(self, action):
         from sme_gend.services.sme_editing_policy import evaluate_editing_state
@@ -194,14 +356,17 @@ class StructureSubdivisionsDialog(QDialog):
         item=self._list.currentItem()
         selected=item.data(Qt.ItemDataRole.UserRole) if item else None
         if action!='create' and (selected is None or selected.rsa_id is None):
-            QMessageBox.information(self,"Subdivisions","Sélectionnez un rattachement officiel. Pour une donnée seule, utilisez Créer / rattacher.")
+            QMessageBox.information(self,"Subdivisions","Sélectionnez une subdivision rattachée. Pour une subdivision présente seulement dans les fiches, utilisez « Nouvelle subdivision… ».")
             return
         label=selected.libelle if selected else ''
         leaf_id=None
         hierarchy_path=None
         if action=='create':
             from sme_gend.ui.subdivision_create_dialog import SubdivisionCreateDialog
-            dialog = SubdivisionCreateDialog(self._snapshot, self, label=label)
+            # Préremplissage seulement pour une subdivision présente dans les fiches mais
+            # pas encore rattachée ; sinon le nom part vide.
+            prefill = label if selected is not None and selected.rsa_id is None else ''
+            dialog = SubdivisionCreateDialog(self._snapshot, self, label=prefill)
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             hierarchy_path, label = dialog.values()

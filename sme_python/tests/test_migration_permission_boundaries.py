@@ -85,7 +85,9 @@ def test_reader_can_navigate_without_activating_shared_month(monkeypatch):
     monkeypatch.setattr(auth_guard, "session_has_permission", lambda permission: False)
     monkeypatch.setattr("sme_gend.services.sme_workspace_service.SmeWorkspaceService",
         lambda settings: SimpleNamespace(list_known_months=lambda: ["2026-08", "2026-09", "2026-10"]))
-    parent = SimpleNamespace(_settings=None, _display_mois=lambda: "2026-09", _activate_period=Mock())
+    parent = SimpleNamespace(_settings=None, _display_mois=lambda: "2026-09", _activate_period=Mock(),
+                             _operational_mois=lambda: "2026-09")
+    parent._navigable_months = lambda: ShellWindow._navigable_months(parent)
     assert ShellWindow._month_nav_bounds(parent) == (True, True)
     ShellWindow._navigate_month(parent, -1)
     parent._activate_period.assert_called_once_with("2026-08")

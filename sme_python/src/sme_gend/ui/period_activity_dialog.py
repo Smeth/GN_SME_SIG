@@ -2,6 +2,7 @@
 from datetime import date
 from pathlib import Path
 from PySide6.QtWidgets import QDialog,QDialogButtonBox,QFormLayout,QLabel,QVBoxLayout,QFileDialog,QMessageBox
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
 
@@ -26,7 +27,7 @@ def open_period_activity_export(parent,settings):
             QMessageBox.warning(dialog,'Période','Renseignez deux dates valides, dans l’ordre.');return
         dialog.accept()
     buttons.accepted.connect(accept);buttons.rejected.connect(dialog.reject)
-    layout=QVBoxLayout(dialog);layout.addWidget(info);layout.addLayout(form);layout.addWidget(buttons)
+    layout=QVBoxLayout(dialog);layout.addWidget(info);layout.addLayout(form);layout.addWidget(required_fields_note());layout.addWidget(buttons)
     if dialog.exec()!=QDialog.DialogCode.Accepted:return
     destination,_=QFileDialog.getSaveFileName(parent,'Rapport de période',
         f'Mouvements_{start.to_datetime():%Y%m%d}_{end.to_datetime():%Y%m%d}.xlsx','Excel (*.xlsx)')

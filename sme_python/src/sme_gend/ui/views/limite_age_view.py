@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.services.search_text import normalize_search_text
 from sme_gend.services.person_name_display import format_nom_prenoms, format_person_name
 
@@ -678,6 +679,7 @@ class _DetailPanel(QWidget):
         form.addRow('Nom de famille *', family)
         form.addRow('Prénoms', given)
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)

@@ -61,6 +61,7 @@ class AgentDistinctionRow:
     date_arrete: date | None = None
     citation: str | None = None
     source: str | None = None
+    grade_distinction: str | None = None
 
     @classmethod
     def from_sequence(cls, row: Sequence[Any]) -> AgentDistinctionRow:
@@ -78,4 +79,5 @@ class AgentDistinctionRow:
             date_arrete=_as_date(row[9]) if len(row) > 9 else None,
             citation=str(row[10] or "").strip() or None if len(row) > 10 else None,
             source=str(row[11] or "").strip() or None if len(row) > 11 else None,
+            grade_distinction=str(row[12] or "").strip() or None if len(row) > 12 else None,
         )

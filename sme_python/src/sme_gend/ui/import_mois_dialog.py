@@ -91,7 +91,7 @@ def pick_import_mois(parent=None, *, default_ym: str | None = None,
 
     fields = QHBoxLayout()
     fields.setSpacing(8)
-    fields.addWidget(QLabel("Mois :"))
+    fields.addWidget(QLabel("Mois * :"))
     fields.addWidget(row_m)
     fields.addSpacing(12)
     fields.addWidget(QLabel("Année :"))
@@ -175,7 +175,7 @@ def pick_import_options(parent=None, *, default_ym: str | None = None, allow_leg
     g_mois = QGroupBox("Mois de l'import")
     ml = QVBoxLayout(g_mois)
     row_c = QHBoxLayout()
-    row_c.addWidget(QLabel("Mois :"))
+    row_c.addWidget(QLabel("Mois * :"))
     cb_c = _sme_month_combo(for_dialog=True)
     cb_c.setObjectName("importMonth")
     sp_c = _sme_year_spin(for_dialog=True)

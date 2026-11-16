@@ -14,7 +14,7 @@ from sme_gend.models.liste_generale import ListeGeneraleRow
 from sme_gend.models.numerique_satellite import StageDetail
 from sme_gend.services.excel_style_helpers import write_literal_cell_value, writable_cell
 from sme_gend.services.stages_list_filter import stage_detail_for_row
-from sme_gend.services.grade_label_format import format_grade_display
+from sme_gend.services.grade_label_format import export_grade_rows, format_grade_display
 
 
 def _autosize(ws, headers: tuple[str, ...], first_row: int, last_row: int) -> None:
@@ -41,6 +41,7 @@ def export_stages_workbook(
     grades=None,
     settings=None,
 ) -> None:
+    grades = export_grade_rows(grades, settings)
     wb = Workbook()
     ws = wb.active
     ws.title = title[:31]

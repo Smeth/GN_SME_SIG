@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sme_gend.ui.widgets.required_note import required_fields_note
 from sme_gend.models.agent_evenement import AgentDesertionRow
 from sme_gend.ui.widgets.date_input import FrenchDateEdit
 
@@ -33,7 +34,7 @@ class AgentDesertionEditDialog(QDialog):
         self._reference.setMaxLength(256)
         self._reference.setPlaceholderText('Facultatif')
         form = QFormLayout()
-        form.addRow("Date de désertion :", self._date)
+        form.addRow("Date de désertion * :", self._date)
         form.addRow('Réf/note (facultatif) :', self._reference)
         form.addRow("Observation :", self._observation)
         buttons = QDialogButtonBox(
@@ -43,6 +44,7 @@ class AgentDesertionEditDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(required_fields_note())
         layout.addWidget(buttons)
 
     def _accept_validated(self) -> None:

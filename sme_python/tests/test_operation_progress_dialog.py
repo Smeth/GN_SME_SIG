@@ -28,7 +28,7 @@ def snapshot(percent=40):
 def test_percentage_checklist_and_counters_are_visible_and_never_finish_early(app,tmp_path):
     dialog=OperationProgressDialog('Réinitialisation','Préparation')
     dialog.apply_snapshot(snapshot());dialog.show();app.processEvents()
-    assert dialog._bar.value()==40 and dialog._bar.isTextVisible()
+    assert dialog._bar.value()==40 and not dialog._bar.isTextVisible()  # un seul pourcentage, à droite
     assert dialog._percentage.text()=='40 %' and dialog._percentage.isVisible()
     assert not hasattr(dialog, '_steps')
     assert 'Étape 2 / 3' in dialog._heading.text()

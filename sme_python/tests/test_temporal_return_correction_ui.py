@@ -45,7 +45,8 @@ def test_readonly_dossier_exposes_only_explicit_administrative_return_action(mon
     monkeypatch.setattr('sme_gend.services.auth_guard.session_has_permission', lambda _: permission)
     names = ['stage_add','stage_edit','stage_del','mission_add','mission_edit','mission_del',
         'desertion_add','desertion_edit','desertion_del','conge','conge_add','conge_edit','conge_del',
-        'passation','dip_add','dip_edit','dip_del','pas_add','pas_edit','pas_del','aff_add','aff_edit','aff_del']
+        'passation','dip_add','dip_edit','dip_del','pas_add','pas_edit','pas_del','aff_add','aff_edit','aff_del',
+        'position_edit']  # bouton « Modifier le détachement… » de la fiche
     view = SimpleNamespace(_allow_edit=False, _btn_correct_return=Mock(), _lbl_history_admin_hint=Mock(),
         **{'_btn_' + name: Mock() for name in names})
     PersonnelDossierDialog._sync_history_edit_controls(view)
